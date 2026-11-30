@@ -16,7 +16,8 @@ uses
   Test.SqlBeautifier,
   Test.ExplainPlanParser,
   Test.ConnectionProfile,
-  Test.AppLogger;
+  Test.AppLogger,
+  Test.DatabaseComparer;
 
 type
   TMultiDbTestRunner = class(TTestRunner)

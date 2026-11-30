@@ -581,9 +581,7 @@ begin
       Line := '  ' + QuoteDbIdent(ADbType, Col.ColumnName) + ' ';
       if Col.IsComputed then
       begin
-        Expr := Trim(Col.ComputedSource);
-        if (Expr <> '') and (Expr[1] <> '(') then
-          Expr := '(' + Expr + ')';
+        Expr := FormatComputedExpression(Col.ComputedSource);
         if ADbType = dtPostgreSQL then
           Line := Line + Trim(Col.DataType) + ' GENERATED ALWAYS AS ' + Expr + ' STORED'
         else

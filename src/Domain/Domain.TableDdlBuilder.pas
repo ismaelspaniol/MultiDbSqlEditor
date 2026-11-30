@@ -66,6 +66,15 @@ function BuildDropColumnDDL(
   const ADbType: TDatabaseType;
   const ATableName, AColumnName: string
 ): string;
+function FormatComputedExpression(const AExpression: string): string;
+function BuildAddComputedColumnDDL(
+  const ADbType: TDatabaseType;
+  const ATableName, AColumnName, ADataType, AComputedSource: string
+): string;
+function BuildAlterComputedColumnDDL(
+  const ADbType: TDatabaseType;
+  const ATableName, AColumnName, ADataType, AComputedSource: string
+): string;
 function BuildCreateIndexDDL(
   const ADbType: TDatabaseType;
   const ATableName, AIndexName: string;
@@ -487,6 +496,117 @@ begin
   ]);
 end;
 
+function FormatComputedExpression(const AExpression: string): string;
+var
+  S: string;
+  I, Len, Depth: Integer;
+  InSingleQuote, InDoubleQuote, Wrapped: Boolean;
+begin
+  S := Trim(AExpression);
+  if S = '' then
+    Exit('');
+
+  Len := Length(S);
+  Wrapped := (Len >= 2) and (S[1] = '(') and (S[Len] = ')');
+  if Wrapped then
+  begin
+    Depth := 0;
+    InSingleQuote := False;
+    InDoubleQuote := False;
+    I := 1;
+    while I <= Len do
+    begin
+      if InSingleQuote then
+      begin
+        if S[I] = '''' then
+        begin
+          if (I < Len) and (S[I + 1] = '''') then
+            Inc(I)
+          else
+            InSingleQuote := False;
+        end;
+      end
+      else if InDoubleQuote then
+      begin
+        if S[I] = '"' then
+        begin
+          if (I < Len) and (S[I + 1] = '"') then
+            Inc(I)
+          else
+            InDoubleQuote := False;
+        end;
+      end
+      else
+      begin
+        case S[I] of
+          '''': InSingleQuote := True;
+          '"': InDoubleQuote := True;
+          '(': Inc(Depth);
+          ')':
+            begin
+              Dec(Depth);
+              if (Depth = 0) and (I < Len) then
+              begin
+                Wrapped := False;
+                Break;
+              end;
+            end;
+        end;
+      end;
+      Inc(I);
+    end;
+    if Depth <> 0 then
+      Wrapped := False;
+  end;
+
+  if Wrapped then
+    Result := S
+  else
+    Result := '(' + S + ')';
+end;
+
+function BuildAddComputedColumnDDL(
+  const ADbType: TDatabaseType;
+  const ATableName, AColumnName, ADataType, AComputedSource: string
+): string;
+var
+  Expr: string;
+begin
+  Expr := FormatComputedExpression(AComputedSource);
+  if ADbType = dtPostgreSQL then
+    Result := Format('ALTER TABLE %s ADD %s %s GENERATED ALWAYS AS %s STORED', [
+      QuoteDbIdent(ADbType, ATableName),
+      QuoteDbIdent(ADbType, AColumnName),
+      Trim(ADataType),
+      Expr
+    ])
+  else
+    Result := Format('ALTER TABLE %s ADD %s COMPUTED BY %s', [
+      QuoteDbIdent(ADbType, ATableName),
+      QuoteDbIdent(ADbType, AColumnName),
+      Expr
+    ]);
+end;
+
+function BuildAlterComputedColumnDDL(
+  const ADbType: TDatabaseType;
+  const ATableName, AColumnName, ADataType, AComputedSource: string
+): string;
+var
+  Expr: string;
+begin
+  Expr := FormatComputedExpression(AComputedSource);
+  if ADbType = dtFirebird then
+    Result := Format('ALTER TABLE %s ALTER COLUMN %s COMPUTED BY %s', [
+      QuoteDbIdent(ADbType, ATableName),
+      QuoteDbIdent(ADbType, AColumnName),
+      Expr
+    ])
+  else
+    Result := BuildDropColumnDDL(ADbType, ATableName, AColumnName) + ';' + LineEnding +
+      BuildAddComputedColumnDDL(ADbType, ATableName, AColumnName, ADataType, AComputedSource);
+end;
+
 function BuildCreateIndexDDL(
   const ADbType: TDatabaseType;
   const ATableName, AIndexName: string;
@@ -602,9 +722,7 @@ begin
       Line := '  ' + QuoteDbIdent(ADbType, Col.ColumnName) + ' ';
       if Col.IsComputed then
       begin
-        Expr := Trim(Col.ComputedSource);
-        if (Expr <> '') and (Expr[1] <> '(') then
-          Expr := '(' + Expr + ')';
+        Expr := FormatComputedExpression(Col.ComputedSource);
         if ADbType = dtPostgreSQL then
           Line := Line + Trim(Col.DataType) + ' GENERATED ALWAYS AS ' + Expr + ' STORED'
         else

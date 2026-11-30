@@ -13,6 +13,7 @@ uses
   Domain.Interfaces,
   Domain.QueryResult,
   Domain.ScriptExecutionTypes,
+  Domain.SqlScriptUtils,
   Application.AsyncQueryRunner;
 
 const
@@ -302,9 +303,10 @@ function ParseSqlScriptWithLines(
 ): TParsedScriptStatementArray;
 var
   I, Len, CurLine, StartPos, StartLine, StmtEndLine, J, K, MatchedLen: Integer;
-  Term, DollarTag, CurRaw: string;
-  InSingleQuote, InDoubleQuote, InLineComment, InBlockComment, HasToken: Boolean;
+  Term, DollarTag, CurRaw, WordUpper: string;
+  InSingleQuote, InDoubleQuote, InLineComment, InBlockComment, HasToken, IsQualifiedOrParam: Boolean;
   Count: Integer;
+  PsqlTracker: TFirebirdPsqlTracker;
 
   procedure StepChar;
   begin
@@ -431,6 +433,7 @@ var
       RawText := '';
     HasToken := False;
     StartPos := AEndIdx + 1 + AOldTermLen;
+    FirebirdPsqlTrackerReset(PsqlTracker);
     if Trim(RawText) <> '' then
       PushStatement(RawText, StartLine, AEndLine);
   end;
@@ -454,6 +457,7 @@ begin
   InBlockComment := False;
   DollarTag := '';
   HasToken := False;
+  FirebirdPsqlTrackerReset(PsqlTracker);
 
   while I <= Len do
   begin
@@ -597,6 +601,18 @@ begin
     { Terminador atual (; ou definido via SET TERM) }
     if StartsWithAt(I, Term) then
     begin
+      if (ADbType = dtFirebird) and (Term = ';') and FirebirdPsqlTrackerSuppressesSemicolon(PsqlTracker) then
+      begin
+        if not HasToken then
+        begin
+          HasToken := True;
+          StartPos := I;
+          StartLine := CurLine;
+        end;
+        StmtEndLine := CurLine;
+        StepChar;
+        Continue;
+      end;
       MatchedLen := Length(Term);
       if HasToken then
         FlushStmt(I - 1, MatchedLen, CurLine)
@@ -605,6 +621,42 @@ begin
       for K := 1 to MatchedLen do
         StepChar;
       Continue;
+    end;
+
+    if (ADbType = dtFirebird) and (Term = ';') then
+    begin
+      if AScript[I] in ['(', ')'] then
+      begin
+        if not HasToken then
+        begin
+          HasToken := True;
+          StartPos := I;
+          StartLine := CurLine;
+        end;
+        StmtEndLine := CurLine;
+        FirebirdPsqlTrackerFeedParen(PsqlTracker, AScript[I]);
+        StepChar;
+        Continue;
+      end;
+      if AScript[I] in ['A'..'Z', 'a'..'z', '_'] then
+      begin
+        IsQualifiedOrParam := (I > 1) and (AScript[I - 1] in ['.', ':']);
+        J := I;
+        while (J <= Len) and (AScript[J] in ['A'..'Z', 'a'..'z', '0'..'9', '_', '$']) do
+          Inc(J);
+        if not HasToken then
+        begin
+          HasToken := True;
+          StartPos := I;
+          StartLine := CurLine;
+        end;
+        StmtEndLine := CurLine;
+        WordUpper := UpperCase(Copy(AScript, I, J - I));
+        I := J;
+        if (not IsQualifiedOrParam) and FirebirdPsqlTrackerFeedWord(PsqlTracker, WordUpper) then
+          FlushStmt(J - 1, 0, CurLine);
+        Continue;
+      end;
     end;
 
     if not (AScript[I] in [' ', #9, #10, #13]) then

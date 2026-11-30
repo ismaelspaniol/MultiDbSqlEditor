@@ -19,6 +19,7 @@ uses
   ComCtrls,
   Grids,
   Menus,
+  Buttons,
   Spin,
   LCLType,
   SynEdit,
@@ -223,6 +224,13 @@ type
     btnExportDataCsv: TButton;
     btnImportData: TButton;
     btnDropTable: TButton;
+    pnlFieldSearch: TPanel;
+    lblFindField: TLabel;
+    edtFindField: TEdit;
+    btnFindFieldPrev: TSpeedButton;
+    btnFindFieldNext: TSpeedButton;
+    lblFindFieldStatus: TLabel;
+    FUpdatingFieldSearch: Boolean;
     FApplyingWhereSuggest: Boolean;
     FTriggerCompletion: TSqlCompletionController;
     FTriggerLinkCtrl: TSqlObjectLinkController;
@@ -303,6 +311,19 @@ type
     function HandleDataGridDeleteRow(const AOldRow: TQueryRow; out AError: string): Boolean;
     procedure HandleDataGridBeforePopup(Sender: TObject; const APopupMenu: TPopupMenu; const ADataRowIndex: Integer);
     procedure HandleDebugTriggerMenuClick(Sender: TObject);
+    procedure EnsureFieldSearchControls;
+    function FieldMatchesSearch(const AColIndex: Integer; const ATermUpper: string): Boolean;
+    procedure CollectFieldSearchMatches(const ATermUpper: string; out AMatches: TIntegerDynArray);
+    procedure SelectLocatedFieldRow(const AColIndex: Integer);
+    procedure UpdateFieldSearchUI(const ATermUpper: string; const AMatches: TIntegerDynArray);
+    procedure LocateFieldByName(const AForward, APreferBestMatch: Boolean);
+    procedure edtFindFieldChange(Sender: TObject);
+    procedure edtFindFieldKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure edtFindFieldKeyPress(Sender: TObject; var Key: Char);
+    procedure btnFindFieldPrevClick(Sender: TObject);
+    procedure btnFindFieldNextClick(Sender: TObject);
+    procedure grdFieldsKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure grdFieldsPrepareCanvas(Sender: TObject; aCol, aRow: Integer; aState: TGridDrawState);
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
@@ -315,6 +336,7 @@ type
     procedure ClearMetadataCache;
     function HasUnsavedTriggerChanges: Boolean;
     function ProfileId: string;
+    procedure FocusFieldSearch;
     property TableName: string read FTableName;
     property OnOpenDependency: TOnTableOpenDependency read FOnOpenDependency write FOnOpenDependency;
     property OnOpenSqlScript: TOnTableOpenSqlScript read FOnOpenSqlScript write FOnOpenSqlScript;
@@ -672,6 +694,13 @@ begin
   FLoadingTrigger := False;
   FUpdatingTriggerToolbarSize := False;
   FLastTriggerToolbarWidth := -1;
+  pnlFieldSearch := nil;
+  lblFindField := nil;
+  edtFindField := nil;
+  btnFindFieldPrev := nil;
+  btnFindFieldNext := nil;
+  lblFindFieldStatus := nil;
+  FUpdatingFieldSearch := False;
 
   {$IFDEF UNIX}
   grdFields.Font.Name := 'Monospace';
@@ -688,6 +717,9 @@ begin
   memTriggerLog.Font.Name := 'Monospace';
   {$ENDIF}
   ConfigureGrids;
+  grdFields.OnKeyDown := @grdFieldsKeyDown;
+  grdFields.OnPrepareCanvas := @grdFieldsPrepareCanvas;
+  EnsureFieldSearchControls;
 end;
 
 destructor TTableEditorFrame.Destroy;
@@ -857,6 +889,17 @@ begin
     ])
   else
     lblTableTitle.Caption := 'Tabela: ' + FTableName;
+
+  if edtFindField <> nil then
+  begin
+    FUpdatingFieldSearch := True;
+    try
+      edtFindField.Text := '';
+    finally
+      FUpdatingFieldSearch := False;
+    end;
+  end;
+  UpdateFieldSearchUI('', nil);
 
   pgTable.ActivePage := tsFields;
   LoadAndDisplayStructure;
@@ -1081,6 +1124,10 @@ begin
   end;
   if grdFields.RowCount > 1 then
     grdFields.Row := 1;
+  if (edtFindField <> nil) and (Trim(edtFindField.Text) <> '') then
+    LocateFieldByName(True, True)
+  else
+    UpdateFieldSearchUI('', nil);
 end;
 
 procedure TTableEditorFrame.PopulateConstraintsGrids;
@@ -2656,8 +2703,388 @@ begin
 end;
 
 procedure TTableEditorFrame.grdFieldsSelection(Sender: TObject; aCol, aRow: Integer);
+var
+  TermUpper: string;
+  Matches: TIntegerDynArray;
 begin
   UpdateButtonsState;
+  if (edtFindField <> nil) and (Trim(edtFindField.Text) <> '') then
+  begin
+    TermUpper := UpperCase(Trim(edtFindField.Text));
+    CollectFieldSearchMatches(TermUpper, Matches);
+    UpdateFieldSearchUI(TermUpper, Matches);
+    grdFields.Invalidate;
+  end;
+end;
+
+procedure TTableEditorFrame.EnsureFieldSearchControls;
+begin
+  if pnlFieldSearch <> nil then
+    Exit;
+
+  pnlFieldSearch := TPanel.Create(Self);
+  pnlFieldSearch.Parent := pnlFieldsBar;
+  pnlFieldSearch.BevelOuter := bvNone;
+  pnlFieldSearch.Caption := '';
+  pnlFieldSearch.Height := 26;
+  pnlFieldSearch.AutoSize := True;
+  pnlFieldSearch.Constraints.MinHeight := 26;
+  pnlFieldSearch.BorderSpacing.Left := 12;
+  pnlFieldSearch.BorderSpacing.Top := 2;
+  pnlFieldSearch.BorderSpacing.Bottom := 2;
+  pnlFieldSearch.BorderSpacing.Right := 4;
+
+  lblFindField := TLabel.Create(Self);
+  lblFindField.Parent := pnlFieldSearch;
+  lblFindField.Align := alLeft;
+  lblFindField.Left := 0;
+  lblFindField.Caption := 'Localizar:';
+  lblFindField.AutoSize := True;
+  lblFindField.Layout := tlCenter;
+  lblFindField.BorderSpacing.Right := 4;
+
+  edtFindField := TEdit.Create(Self);
+  edtFindField.Parent := pnlFieldSearch;
+  edtFindField.Align := alLeft;
+  edtFindField.Left := 100;
+  edtFindField.Width := 190;
+  edtFindField.TextHint := 'Buscar campo pelo nome...';
+  edtFindField.BorderSpacing.Top := 1;
+  edtFindField.BorderSpacing.Bottom := 1;
+  edtFindField.BorderSpacing.Right := 3;
+  edtFindField.OnChange := @edtFindFieldChange;
+  edtFindField.OnKeyDown := @edtFindFieldKeyDown;
+  edtFindField.OnKeyPress := @edtFindFieldKeyPress;
+
+  btnFindFieldPrev := TSpeedButton.Create(Self);
+  btnFindFieldPrev.Parent := pnlFieldSearch;
+  btnFindFieldPrev.Align := alLeft;
+  btnFindFieldPrev.Left := 300;
+  btnFindFieldPrev.Width := 24;
+  btnFindFieldPrev.Flat := True;
+  btnFindFieldPrev.Caption := '▲';
+  btnFindFieldPrev.Hint := 'Campo anterior (Shift+Enter / Shift+F3)';
+  btnFindFieldPrev.ShowHint := True;
+  btnFindFieldPrev.Enabled := False;
+  btnFindFieldPrev.BorderSpacing.Right := 2;
+  btnFindFieldPrev.OnClick := @btnFindFieldPrevClick;
+
+  btnFindFieldNext := TSpeedButton.Create(Self);
+  btnFindFieldNext.Parent := pnlFieldSearch;
+  btnFindFieldNext.Align := alLeft;
+  btnFindFieldNext.Left := 330;
+  btnFindFieldNext.Width := 24;
+  btnFindFieldNext.Flat := True;
+  btnFindFieldNext.Caption := '▼';
+  btnFindFieldNext.Hint := 'Próximo campo (Enter / F3)';
+  btnFindFieldNext.ShowHint := True;
+  btnFindFieldNext.Enabled := False;
+  btnFindFieldNext.BorderSpacing.Right := 6;
+  btnFindFieldNext.OnClick := @btnFindFieldNextClick;
+
+  lblFindFieldStatus := TLabel.Create(Self);
+  lblFindFieldStatus.Parent := pnlFieldSearch;
+  lblFindFieldStatus.Align := alLeft;
+  lblFindFieldStatus.Left := 360;
+  lblFindFieldStatus.Caption := '';
+  lblFindFieldStatus.AutoSize := False;
+  lblFindFieldStatus.Width := 96;
+  lblFindFieldStatus.Layout := tlCenter;
+  lblFindFieldStatus.Font.Color := $00555555;
+end;
+
+procedure TTableEditorFrame.FocusFieldSearch;
+begin
+  if (pgTable.ActivePage = tsFields) and (edtFindField <> nil) and edtFindField.CanFocus then
+  begin
+    edtFindField.SetFocus;
+    edtFindField.SelectAll;
+  end;
+end;
+
+function TTableEditorFrame.FieldMatchesSearch(const AColIndex: Integer; const ATermUpper: string): Boolean;
+begin
+  Result :=
+    (FStructure <> nil) and
+    (AColIndex >= 0) and
+    (AColIndex < Length(FStructure.Columns)) and
+    (ATermUpper <> '') and
+    (Pos(ATermUpper, UpperCase(FStructure.Columns[AColIndex].ColumnName)) > 0);
+end;
+
+procedure TTableEditorFrame.CollectFieldSearchMatches(const ATermUpper: string; out AMatches: TIntegerDynArray);
+var
+  I, Count: Integer;
+begin
+  AMatches := nil;
+  if (FStructure = nil) or (ATermUpper = '') then
+    Exit;
+
+  Count := 0;
+  SetLength(AMatches, Length(FStructure.Columns));
+  for I := 0 to High(FStructure.Columns) do
+  begin
+    if FieldMatchesSearch(I, ATermUpper) then
+    begin
+      AMatches[Count] := I;
+      Inc(Count);
+    end;
+  end;
+  SetLength(AMatches, Count);
+end;
+
+procedure TTableEditorFrame.SelectLocatedFieldRow(const AColIndex: Integer);
+var
+  TargetRow, VisRows: Integer;
+begin
+  TargetRow := AColIndex + 1;
+  if (TargetRow < grdFields.FixedRows) or (TargetRow >= grdFields.RowCount) then
+    Exit;
+
+  grdFields.Row := TargetRow;
+  VisRows := Max(1, grdFields.VisibleRowCount);
+  if (TargetRow < grdFields.TopRow) or (TargetRow >= grdFields.TopRow + VisRows) then
+    grdFields.TopRow := Max(grdFields.FixedRows, TargetRow - (VisRows div 3));
+  UpdateButtonsState;
+end;
+
+procedure TTableEditorFrame.UpdateFieldSearchUI(const ATermUpper: string; const AMatches: TIntegerDynArray);
+var
+  I, CurCol, MatchNum: Integer;
+begin
+  if (lblFindFieldStatus = nil) or (btnFindFieldPrev = nil) or (btnFindFieldNext = nil) then
+    Exit;
+
+  if ATermUpper = '' then
+  begin
+    lblFindFieldStatus.Caption := '';
+    lblFindFieldStatus.Font.Color := $00555555;
+    btnFindFieldPrev.Enabled := False;
+    btnFindFieldNext.Enabled := False;
+    Exit;
+  end;
+
+  if Length(AMatches) = 0 then
+  begin
+    lblFindFieldStatus.Caption := 'Não encontrado';
+    lblFindFieldStatus.Font.Color := $003030C0;
+    btnFindFieldPrev.Enabled := False;
+    btnFindFieldNext.Enabled := False;
+    Exit;
+  end;
+
+  CurCol := SelectedColumnIndex;
+  MatchNum := 0;
+  for I := 0 to High(AMatches) do
+  begin
+    if AMatches[I] = CurCol then
+    begin
+      MatchNum := I + 1;
+      Break;
+    end;
+  end;
+
+  if MatchNum > 0 then
+    lblFindFieldStatus.Caption := Format('%d/%d', [MatchNum, Length(AMatches)])
+  else
+    lblFindFieldStatus.Caption := Format('%d encontrado(s)', [Length(AMatches)]);
+  lblFindFieldStatus.Font.Color := $00555555;
+  btnFindFieldPrev.Enabled := Length(AMatches) > 1;
+  btnFindFieldNext.Enabled := Length(AMatches) > 1;
+end;
+
+procedure TTableEditorFrame.LocateFieldByName(const AForward, APreferBestMatch: Boolean);
+var
+  RawTerm, TermUpper: string;
+  Matches: TIntegerDynArray;
+  I, TargetColIdx, CurCol, CurMatchPos: Integer;
+begin
+  if edtFindField = nil then
+    Exit;
+
+  RawTerm := Trim(edtFindField.Text);
+  TermUpper := UpperCase(RawTerm);
+  if TermUpper = '' then
+  begin
+    UpdateFieldSearchUI('', nil);
+    grdFields.Invalidate;
+    Exit;
+  end;
+
+  CollectFieldSearchMatches(TermUpper, Matches);
+  if Length(Matches) = 0 then
+  begin
+    UpdateFieldSearchUI(TermUpper, Matches);
+    grdFields.Invalidate;
+    Exit;
+  end;
+
+  TargetColIdx := Matches[0];
+  if APreferBestMatch then
+  begin
+    for I := 0 to High(Matches) do
+    begin
+      if SameText(FStructure.Columns[Matches[I]].ColumnName, RawTerm) then
+      begin
+        TargetColIdx := Matches[I];
+        Break;
+      end;
+      if (TargetColIdx = Matches[0]) and
+         (Pos(TermUpper, UpperCase(FStructure.Columns[Matches[I]].ColumnName)) = 1) and
+         (Pos(TermUpper, UpperCase(FStructure.Columns[Matches[0]].ColumnName)) <> 1) then
+        TargetColIdx := Matches[I];
+    end;
+  end
+  else
+  begin
+    CurCol := SelectedColumnIndex;
+    CurMatchPos := -1;
+    for I := 0 to High(Matches) do
+    begin
+      if Matches[I] = CurCol then
+      begin
+        CurMatchPos := I;
+        Break;
+      end;
+    end;
+
+    if AForward then
+    begin
+      if CurMatchPos >= 0 then
+        TargetColIdx := Matches[(CurMatchPos + 1) mod Length(Matches)]
+      else
+      begin
+        TargetColIdx := Matches[0];
+        for I := 0 to High(Matches) do
+        begin
+          if Matches[I] > CurCol then
+          begin
+            TargetColIdx := Matches[I];
+            Break;
+          end;
+        end;
+      end;
+    end
+    else
+    begin
+      if CurMatchPos >= 0 then
+        TargetColIdx := Matches[(CurMatchPos - 1 + Length(Matches)) mod Length(Matches)]
+      else
+      begin
+        TargetColIdx := Matches[High(Matches)];
+        for I := High(Matches) downto 0 do
+        begin
+          if Matches[I] < CurCol then
+          begin
+            TargetColIdx := Matches[I];
+            Break;
+          end;
+        end;
+      end;
+    end;
+  end;
+
+  SelectLocatedFieldRow(TargetColIdx);
+  UpdateFieldSearchUI(TermUpper, Matches);
+  grdFields.Invalidate;
+end;
+
+procedure TTableEditorFrame.edtFindFieldChange(Sender: TObject);
+begin
+  if FUpdatingFieldSearch then
+    Exit;
+  LocateFieldByName(True, True);
+end;
+
+procedure TTableEditorFrame.edtFindFieldKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+var
+  NoCtrlAlt: Boolean;
+begin
+  NoCtrlAlt := (not (ssCtrl in Shift)) and (not (ssAlt in Shift));
+  if (Key = VK_RETURN) and NoCtrlAlt then
+  begin
+    Key := 0;
+    LocateFieldByName(not (ssShift in Shift), False);
+  end
+  else if (Key = VK_F3) and NoCtrlAlt then
+  begin
+    Key := 0;
+    LocateFieldByName(not (ssShift in Shift), False);
+  end
+  else if (Key = VK_ESCAPE) and NoCtrlAlt and (not (ssShift in Shift)) then
+  begin
+    Key := 0;
+    if edtFindField.Text <> '' then
+      edtFindField.Text := '';
+    if grdFields.CanFocus then
+      grdFields.SetFocus;
+  end
+  else if ((Key = VK_UP) or (Key = VK_DOWN)) and NoCtrlAlt and (not (ssShift in Shift)) then
+  begin
+    if grdFields.CanFocus then
+      grdFields.SetFocus;
+  end;
+end;
+
+procedure TTableEditorFrame.edtFindFieldKeyPress(Sender: TObject; var Key: Char);
+begin
+  if Key in [#13, #27] then
+    Key := #0;
+end;
+
+procedure TTableEditorFrame.btnFindFieldPrevClick(Sender: TObject);
+begin
+  LocateFieldByName(False, False);
+end;
+
+procedure TTableEditorFrame.btnFindFieldNextClick(Sender: TObject);
+begin
+  LocateFieldByName(True, False);
+end;
+
+procedure TTableEditorFrame.grdFieldsKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if ((Key = VK_F) or (Key = Ord('F'))) and
+     (ssCtrl in Shift) and (not (ssAlt in Shift)) and (not (ssShift in Shift)) then
+  begin
+    Key := 0;
+    FocusFieldSearch;
+  end
+  else if (Key = VK_F3) and (not (ssCtrl in Shift)) and (not (ssAlt in Shift)) and
+          (edtFindField <> nil) and (Trim(edtFindField.Text) <> '') then
+  begin
+    Key := 0;
+    LocateFieldByName(not (ssShift in Shift), False);
+  end;
+end;
+
+procedure TTableEditorFrame.grdFieldsPrepareCanvas(
+  Sender: TObject;
+  aCol, aRow: Integer;
+  aState: TGridDrawState
+);
+begin
+  if (aRow < grdFields.FixedRows) or (edtFindField = nil) or (Trim(edtFindField.Text) = '') then
+    Exit;
+
+  if FieldMatchesSearch(aRow - 1, UpperCase(Trim(edtFindField.Text))) then
+  begin
+    if gdSelected in aState then
+    begin
+      if not grdFields.Focused then
+      begin
+        grdFields.Canvas.Brush.Color := $00FFD8B0;
+        grdFields.Canvas.Font.Color := clBlack;
+      end;
+      if aCol = 1 then
+        grdFields.Canvas.Font.Style := grdFields.Canvas.Font.Style + [fsBold];
+    end
+    else
+    begin
+      grdFields.Canvas.Brush.Color := $00D6F5FF;
+      grdFields.Canvas.Font.Color := clBlack;
+    end;
+  end;
 end;
 
 procedure TTableEditorFrame.grdFKDblClick(Sender: TObject);

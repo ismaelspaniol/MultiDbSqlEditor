@@ -521,6 +521,8 @@ begin
 end;
 
 procedure TMainForm.FormShortCut(var Msg: TLMKey; var Handled: Boolean);
+var
+  TableFrame: TTableEditorFrame;
 begin
   if (Msg.CharCode = Ord('F')) and (KeyDataToShiftState(Msg.KeyData) = [ssAlt]) then
   begin
@@ -528,6 +530,18 @@ begin
     begin
       FormatSynEditSql(TSynEdit(ActiveControl));
       Handled := True;
+    end;
+  end
+  else if (Msg.CharCode = Ord('F')) and (KeyDataToShiftState(Msg.KeyData) = [ssCtrl]) then
+  begin
+    if (not (ActiveControl is TSynEdit)) and (pgEditors.ActivePage <> nil) then
+    begin
+      TableFrame := FindTableEditorFrame(pgEditors.ActivePage);
+      if (TableFrame <> nil) and (TableFrame.pgTable.ActivePage = TableFrame.tsFields) then
+      begin
+        TableFrame.FocusFieldSearch;
+        Handled := True;
+      end;
     end;
   end
   else if (Msg.CharCode = Ord('F')) and (KeyDataToShiftState(Msg.KeyData) = [ssCtrl, ssShift]) then

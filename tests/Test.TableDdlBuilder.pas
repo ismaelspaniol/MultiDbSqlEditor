@@ -18,6 +18,7 @@ type
     procedure TestBuildEditColumnDDLFirebird;
     procedure TestBuildCreateIndexDDL;
     procedure TestBuildFirebirdTriggerDDL;
+    procedure TestComputedColumnDDL;
   end;
 
 implementation
@@ -91,6 +92,46 @@ begin
   AssertTrue(Pos('CREATE OR ALTER TRIGGER TRG_CLI_BI FOR CLIENTES', DDL) > 0);
   AssertTrue(Pos('ACTIVE BEFORE INSERT POSITION 0', DDL) > 0);
   AssertTrue(Pos('AS' + LineEnding + 'BEGIN NEW.ID = 1; END', DDL) > 0);
+end;
+
+procedure TTestTableDdlBuilder.TestComputedColumnDDL;
+begin
+  AssertEquals(
+    '(DOMINGOS + FERIADOS + COALESCE(SABADOS,0))',
+    FormatComputedExpression('(DOMINGOS + FERIADOS + COALESCE(SABADOS,0))')
+  );
+  AssertEquals(
+    '(A + B)',
+    FormatComputedExpression('A + B')
+  );
+  AssertEquals(
+    '((A + B) + (C + D))',
+    FormatComputedExpression('(A + B) + (C + D)')
+  );
+  AssertEquals(
+    '(''(x)'' || NOME)',
+    FormatComputedExpression('''(x)'' || NOME')
+  );
+
+  AssertEquals(
+    'ALTER TABLE DOMINGOS_FERIADOS ADD DIAS_REPOUSO COMPUTED BY (DOMINGOS + FERIADOS)',
+    BuildAddComputedColumnDDL(dtFirebird, 'DOMINGOS_FERIADOS', 'DIAS_REPOUSO', 'INTEGER', '(DOMINGOS + FERIADOS)')
+  );
+  AssertEquals(
+    'ALTER TABLE DOMINGOS_FERIADOS ALTER COLUMN DIAS_REPOUSO COMPUTED BY (DOMINGOS + FERIADOS + COALESCE(SABADOS,0))',
+    BuildAlterComputedColumnDDL(
+      dtFirebird,
+      'DOMINGOS_FERIADOS',
+      'DIAS_REPOUSO',
+      'INTEGER',
+      '(DOMINGOS + FERIADOS + COALESCE(SABADOS,0))'
+    )
+  );
+  AssertEquals(
+    'ALTER TABLE "t" DROP "c";' + LineEnding +
+    'ALTER TABLE "t" ADD "c" integer GENERATED ALWAYS AS (a + b) STORED',
+    BuildAlterComputedColumnDDL(dtPostgreSQL, 't', 'c', 'integer', 'a + b')
+  );
 end;
 
 initialization

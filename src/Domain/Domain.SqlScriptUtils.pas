@@ -9,6 +9,31 @@ uses
   SysUtils,
   Domain.DatabaseTypes;
 
+type
+  TFirebirdPsqlPhase = (
+    fppNone,
+    fppHeader,
+    fppDeclare,
+    fppBody
+  );
+
+  TFirebirdPsqlTracker = record
+    Phase: TFirebirdPsqlPhase;
+    ParenDepth: Integer;
+    BlockDepth: Integer;
+    HeaderWordCount: Integer;
+    HeaderWords: array[0..3] of string;
+    JustSawAs: Boolean;
+    PrevWord: string;
+    InSubRoutine: Boolean;
+    SubRoutineHasBody: Boolean;
+  end;
+
+procedure FirebirdPsqlTrackerReset(var ATracker: TFirebirdPsqlTracker);
+function FirebirdPsqlTrackerSuppressesSemicolon(const ATracker: TFirebirdPsqlTracker): Boolean;
+procedure FirebirdPsqlTrackerFeedParen(var ATracker: TFirebirdPsqlTracker; const ACh: Char);
+function FirebirdPsqlTrackerFeedWord(var ATracker: TFirebirdPsqlTracker; const AWordUpper: string): Boolean;
+
 function EscapeSqlLit(const AValue: string): string;
 function NormalizeCodeText(const AStr: string; const AIgnoreWhitespace: Boolean): string;
 function StartsWithAsKw(const ASource: string): Boolean;
@@ -20,6 +45,161 @@ procedure SplitSqlScriptStatements(
 );
 
 implementation
+
+procedure FirebirdPsqlTrackerReset(var ATracker: TFirebirdPsqlTracker);
+begin
+  ATracker.Phase := fppNone;
+  ATracker.ParenDepth := 0;
+  ATracker.BlockDepth := 0;
+  ATracker.HeaderWordCount := 0;
+  ATracker.HeaderWords[0] := '';
+  ATracker.HeaderWords[1] := '';
+  ATracker.HeaderWords[2] := '';
+  ATracker.HeaderWords[3] := '';
+  ATracker.JustSawAs := False;
+  ATracker.PrevWord := '';
+  ATracker.InSubRoutine := False;
+  ATracker.SubRoutineHasBody := False;
+end;
+
+function FirebirdPsqlTrackerSuppressesSemicolon(const ATracker: TFirebirdPsqlTracker): Boolean;
+begin
+  Result := ATracker.Phase in [fppDeclare, fppBody];
+end;
+
+procedure FirebirdPsqlTrackerFeedParen(var ATracker: TFirebirdPsqlTracker; const ACh: Char);
+begin
+  if ACh = '(' then
+    Inc(ATracker.ParenDepth)
+  else if (ACh = ')') and (ATracker.ParenDepth > 0) then
+    Dec(ATracker.ParenDepth);
+  ATracker.PrevWord := '';
+end;
+
+function FirebirdPsqlTrackerFeedWord(var ATracker: TFirebirdPsqlTracker; const AWordUpper: string): Boolean;
+  function IsPsqlObjectType(const AW: string): Boolean;
+  begin
+    Result := (AW = 'PROCEDURE') or (AW = 'TRIGGER') or (AW = 'FUNCTION') or (AW = 'PACKAGE');
+  end;
+begin
+  Result := False;
+
+  case ATracker.Phase of
+    fppNone:
+      begin
+        if ATracker.ParenDepth = 0 then
+        begin
+          if ATracker.HeaderWordCount < 4 then
+          begin
+            ATracker.HeaderWords[ATracker.HeaderWordCount] := AWordUpper;
+            Inc(ATracker.HeaderWordCount);
+          end;
+          if ((ATracker.HeaderWordCount = 2) and
+              (ATracker.HeaderWords[0] = 'EXECUTE') and
+              (ATracker.HeaderWords[1] = 'BLOCK')) or
+             ((ATracker.HeaderWordCount = 2) and
+              ((ATracker.HeaderWords[0] = 'CREATE') or
+               (ATracker.HeaderWords[0] = 'RECREATE') or
+               (ATracker.HeaderWords[0] = 'ALTER')) and
+              IsPsqlObjectType(ATracker.HeaderWords[1])) or
+             ((ATracker.HeaderWordCount = 4) and
+              (ATracker.HeaderWords[0] = 'CREATE') and
+              (ATracker.HeaderWords[1] = 'OR') and
+              (ATracker.HeaderWords[2] = 'ALTER') and
+              IsPsqlObjectType(ATracker.HeaderWords[3])) then
+            ATracker.Phase := fppHeader;
+        end;
+      end;
+
+    fppHeader:
+      begin
+        if ATracker.ParenDepth = 0 then
+        begin
+          if AWordUpper = 'AS' then
+          begin
+            ATracker.Phase := fppDeclare;
+            ATracker.JustSawAs := True;
+            ATracker.PrevWord := '';
+            ATracker.InSubRoutine := False;
+            ATracker.SubRoutineHasBody := False;
+            ATracker.BlockDepth := 0;
+          end
+          else if AWordUpper = 'BEGIN' then
+          begin
+            ATracker.Phase := fppBody;
+            ATracker.BlockDepth := 1;
+          end;
+        end;
+      end;
+
+    fppDeclare:
+      begin
+        if ATracker.JustSawAs then
+        begin
+          ATracker.JustSawAs := False;
+          if AWordUpper = 'EXTERNAL' then
+          begin
+            ATracker.Phase := fppNone;
+            Exit(False);
+          end;
+        end;
+
+        if not ATracker.InSubRoutine then
+        begin
+          if (ATracker.PrevWord = 'DECLARE') and
+             ((AWordUpper = 'FUNCTION') or (AWordUpper = 'PROCEDURE')) then
+          begin
+            ATracker.InSubRoutine := True;
+            ATracker.SubRoutineHasBody := False;
+            ATracker.BlockDepth := 0;
+          end
+          else if AWordUpper = 'BEGIN' then
+          begin
+            ATracker.Phase := fppBody;
+            ATracker.BlockDepth := 1;
+          end;
+        end
+        else
+        begin
+          if AWordUpper = 'BEGIN' then
+          begin
+            Inc(ATracker.BlockDepth);
+            ATracker.SubRoutineHasBody := True;
+          end
+          else if AWordUpper = 'CASE' then
+            Inc(ATracker.BlockDepth)
+          else if AWordUpper = 'END' then
+          begin
+            if ATracker.BlockDepth > 0 then
+              Dec(ATracker.BlockDepth);
+            if ATracker.SubRoutineHasBody and (ATracker.BlockDepth = 0) then
+            begin
+              ATracker.InSubRoutine := False;
+              ATracker.SubRoutineHasBody := False;
+            end;
+          end;
+        end;
+
+        ATracker.PrevWord := AWordUpper;
+      end;
+
+    fppBody:
+      begin
+        if (AWordUpper = 'BEGIN') or (AWordUpper = 'CASE') then
+          Inc(ATracker.BlockDepth)
+        else if AWordUpper = 'END' then
+        begin
+          if ATracker.BlockDepth > 0 then
+            Dec(ATracker.BlockDepth);
+          if ATracker.BlockDepth = 0 then
+          begin
+            FirebirdPsqlTrackerReset(ATracker);
+            Exit(True);
+          end;
+        end;
+      end;
+  end;
+end;
 
 function EscapeSqlLit(const AValue: string): string;
 begin
@@ -96,8 +276,9 @@ procedure SplitSqlScriptStatements(
 );
 var
   I, Len, StartPos, J, MatchedTermLen: Integer;
-  Term, CurStmt, DollarTag: string;
-  InSingleQuote, InDoubleQuote, InLineComment, InBlockComment, HasToken: Boolean;
+  Term, CurStmt, DollarTag, WordUpper: string;
+  InSingleQuote, InDoubleQuote, InLineComment, InBlockComment, HasToken, IsQualifiedOrParam: Boolean;
+  PsqlTracker: TFirebirdPsqlTracker;
 
   function StartsWithAt(const APos: Integer; const APat: string): Boolean;
   begin
@@ -187,6 +368,7 @@ var
       RawStmt := '';
     StartPos := AEndIdx + 1 + AOldTermLen;
     HasToken := False;
+    FirebirdPsqlTrackerReset(PsqlTracker);
     if RawStmt = '' then
       Exit;
 
@@ -214,6 +396,7 @@ begin
   InBlockComment := False;
   DollarTag := '';
   HasToken := False;
+  FirebirdPsqlTrackerReset(PsqlTracker);
 
   while I <= Len do
   begin
@@ -331,6 +514,12 @@ begin
     { Checa diretiva "SET TERM <new> ;" ou terminador atual }
     if StartsWithAt(I, Term) then
     begin
+      if (ADbType = dtFirebird) and (Term = ';') and FirebirdPsqlTrackerSuppressesSemicolon(PsqlTracker) then
+      begin
+        HasToken := True;
+        Inc(I);
+        Continue;
+      end;
       MatchedTermLen := Length(Term);
       if HasToken then
         FlushStmt(I - 1, MatchedTermLen)
@@ -338,6 +527,30 @@ begin
         StartPos := I + MatchedTermLen;
       Inc(I, MatchedTermLen);
       Continue;
+    end;
+
+    if (ADbType = dtFirebird) and (Term = ';') then
+    begin
+      if AScript[I] in ['(', ')'] then
+      begin
+        HasToken := True;
+        FirebirdPsqlTrackerFeedParen(PsqlTracker, AScript[I]);
+        Inc(I);
+        Continue;
+      end;
+      if AScript[I] in ['A'..'Z', 'a'..'z', '_'] then
+      begin
+        IsQualifiedOrParam := (I > 1) and (AScript[I - 1] in ['.', ':']);
+        J := I;
+        while (J <= Len) and (AScript[J] in ['A'..'Z', 'a'..'z', '0'..'9', '_', '$']) do
+          Inc(J);
+        HasToken := True;
+        WordUpper := UpperCase(Copy(AScript, I, J - I));
+        I := J;
+        if (not IsQualifiedOrParam) and FirebirdPsqlTrackerFeedWord(PsqlTracker, WordUpper) then
+          FlushStmt(J - 1, 0);
+        Continue;
+      end;
     end;
 
     if not (AScript[I] in [' ', #9, #10, #13]) then

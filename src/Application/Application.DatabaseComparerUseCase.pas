@@ -15,6 +15,7 @@ uses
   Domain.TableStructureTypes,
   Domain.DatabaseCompareTypes,
   Domain.SqlScriptUtils,
+  Domain.TableDdlBuilder,
   Application.ManageDatabaseObjectsUseCase,
   Application.ManageTableStructureUseCase;
 
@@ -461,7 +462,7 @@ function CompareSnapshots(
   const AOptions: TCompareOptions
 ): TCompareResult;
 var
-  I, J: Integer;
+  I, J, Pass: Integer;
   Item: TCompareDiffItem;
   SrcTbl, TgtTbl: TTableStructure;
   SrcCol, TgtCol: TTableColumnInfo;
@@ -472,7 +473,7 @@ var
   SrcCode, TgtCode: TSnapshotCodeItem;
   OrderedCodeList: TList;
   EditStmts: TStringList;
-  NormSrc, NormTgt, TempSql, TblIdent: string;
+  NormSrc, NormTgt, TempSql, TblIdent, DiffSummary: string;
   IsDifferent: Boolean;
 
   function FindCol(const ATbl: TTableStructure; const AName: string; out AOutCol: TTableColumnInfo): Boolean;
@@ -773,107 +774,139 @@ begin
         if TgtTbl = nil then
           Continue;
 
-        for J := 0 to High(SrcTbl.Columns) do
+        for Pass := 0 to 1 do
         begin
-          SrcCol := SrcTbl.Columns[J];
-          if not FindCol(TgtTbl, SrcCol.ColumnName, TgtCol) then
+          for J := 0 to High(SrcTbl.Columns) do
           begin
-            if SrcCol.IsComputed then
+            SrcCol := SrcTbl.Columns[J];
+            if (Pass = 0) and SrcCol.IsComputed then
+              Continue;
+            if (Pass = 1) and (not SrcCol.IsComputed) then
+              Continue;
+
+            if not FindCol(TgtTbl, SrcCol.ColumnName, TgtCol) then
             begin
-              TempSql := Format('ALTER TABLE %s ADD %s COMPUTED BY (%s)', [
-                QuoteDbIdent(ADbType, SrcTbl.TableName),
-                QuoteDbIdent(ADbType, SrcCol.ColumnName),
-                Trim(SrcCol.ComputedSource)
-              ]);
+              if SrcCol.IsComputed then
+              begin
+                TempSql := BuildAddComputedColumnDDL(
+                  ADbType,
+                  SrcTbl.TableName,
+                  SrcCol.ColumnName,
+                  SrcCol.DataType,
+                  SrcCol.ComputedSource
+                );
+                NormSrc := 'COMPUTED BY ' + FormatComputedExpression(SrcCol.ComputedSource);
+              end
+              else
+              begin
+                TempSql := BuildAddColumnDDL(
+                  ADbType,
+                  SrcTbl.TableName,
+                  SrcCol.ColumnName,
+                  SrcCol.DataType,
+                  SrcCol.DefaultValue,
+                  SrcCol.NotNull
+                );
+                NormSrc := SrcCol.DataType;
+              end;
+              InitDiffItem(
+                Item, cocColumn, SrcTbl.TableName + '.' + SrcCol.ColumnName, SrcTbl.TableName,
+                cdsMissingInTarget,
+                'Campo ausente no destino (' + SrcCol.DataType + ')',
+                NormSrc,
+                '',
+                TempSql
+              );
+              Result.AddItem(Item);
             end
-            else
+            else if (not SrcCol.IsComputed) and (not TgtCol.IsComputed) then
             begin
-              TempSql := BuildAddColumnDDL(
+              EditStmts.Clear;
+              BuildEditColumnDDL(
                 ADbType,
                 SrcTbl.TableName,
-                SrcCol.ColumnName,
+                TgtCol,
+                TgtCol.ColumnName,
                 SrcCol.DataType,
                 SrcCol.DefaultValue,
-                SrcCol.NotNull
+                SrcCol.NotNull,
+                ATargetIsFirebird25,
+                EditStmts
               );
-            end;
-            InitDiffItem(
-              Item, cocColumn, SrcTbl.TableName + '.' + SrcCol.ColumnName, SrcTbl.TableName,
-              cdsMissingInTarget,
-              'Campo ausente no destino (' + SrcCol.DataType + ')',
-              SrcCol.DataType,
-              '',
-              TempSql
-            );
-            Result.AddItem(Item);
-          end
-          else if (not SrcCol.IsComputed) and (not TgtCol.IsComputed) then
-          begin
-            EditStmts.Clear;
-            BuildEditColumnDDL(
-              ADbType,
-              SrcTbl.TableName,
-              TgtCol,
-              TgtCol.ColumnName,
-              SrcCol.DataType,
-              SrcCol.DefaultValue,
-              SrcCol.NotNull,
-              ATargetIsFirebird25,
-              EditStmts
-            );
-            if EditStmts.Count > 0 then
+              if EditStmts.Count > 0 then
+              begin
+                TempSql := StringReplace(TrimRight(EditStmts.Text), LineEnding, ';' + LineEnding, [rfReplaceAll]);
+                InitDiffItem(
+                  Item, cocColumn, SrcTbl.TableName + '.' + SrcCol.ColumnName, SrcTbl.TableName,
+                  cdsDifferent,
+                  Format('Origem: %s (NN=%s) | Destino: %s (NN=%s)', [
+                    SrcCol.DataType, BoolToStr(SrcCol.NotNull, 'S', 'N'),
+                    TgtCol.DataType, BoolToStr(TgtCol.NotNull, 'S', 'N')
+                  ]),
+                  SrcCol.DataType + ' DEFAULT ' + SrcCol.DefaultValue,
+                  TgtCol.DataType + ' DEFAULT ' + TgtCol.DefaultValue,
+                  TempSql
+                );
+                Result.AddItem(Item);
+              end;
+            end
+            else if (SrcCol.IsComputed <> TgtCol.IsComputed) or
+                    (not SameText(
+                      NormalizeCodeText(FormatComputedExpression(SrcCol.ComputedSource), True),
+                      NormalizeCodeText(FormatComputedExpression(TgtCol.ComputedSource), True)
+                    )) then
             begin
-              TempSql := StringReplace(TrimRight(EditStmts.Text), LineEnding, ';' + LineEnding, [rfReplaceAll]);
+              if SrcCol.IsComputed and TgtCol.IsComputed then
+              begin
+                TempSql := BuildAlterComputedColumnDDL(
+                  ADbType,
+                  SrcTbl.TableName,
+                  SrcCol.ColumnName,
+                  SrcCol.DataType,
+                  SrcCol.ComputedSource
+                );
+                DiffSummary := 'Expressão de coluna computada divergente no destino';
+              end
+              else
+              begin
+                TempSql := BuildDropColumnDDL(ADbType, SrcTbl.TableName, TgtCol.ColumnName) + ';' + LineEnding;
+                if SrcCol.IsComputed then
+                  TempSql := TempSql + BuildAddComputedColumnDDL(
+                    ADbType,
+                    SrcTbl.TableName,
+                    SrcCol.ColumnName,
+                    SrcCol.DataType,
+                    SrcCol.ComputedSource
+                  )
+                else
+                  TempSql := TempSql + BuildAddColumnDDL(
+                    ADbType,
+                    SrcTbl.TableName,
+                    SrcCol.ColumnName,
+                    SrcCol.DataType,
+                    SrcCol.DefaultValue,
+                    SrcCol.NotNull
+                  );
+                DiffSummary := 'Conversão entre coluna comum e computada (requer DROP/ADD; verifique dependências)';
+              end;
+              if SrcCol.IsComputed then
+                NormSrc := 'COMPUTED BY ' + FormatComputedExpression(SrcCol.ComputedSource)
+              else
+                NormSrc := SrcCol.DataType;
+              if TgtCol.IsComputed then
+                NormTgt := 'COMPUTED BY ' + FormatComputedExpression(TgtCol.ComputedSource)
+              else
+                NormTgt := TgtCol.DataType;
               InitDiffItem(
                 Item, cocColumn, SrcTbl.TableName + '.' + SrcCol.ColumnName, SrcTbl.TableName,
                 cdsDifferent,
-                Format('Origem: %s (NN=%s) | Destino: %s (NN=%s)', [
-                  SrcCol.DataType, BoolToStr(SrcCol.NotNull, 'S', 'N'),
-                  TgtCol.DataType, BoolToStr(TgtCol.NotNull, 'S', 'N')
-                ]),
-                SrcCol.DataType + ' DEFAULT ' + SrcCol.DefaultValue,
-                TgtCol.DataType + ' DEFAULT ' + TgtCol.DefaultValue,
+                DiffSummary,
+                NormSrc,
+                NormTgt,
                 TempSql
               );
               Result.AddItem(Item);
             end;
-          end
-          else if (SrcCol.IsComputed <> TgtCol.IsComputed) or
-                  (not SameText(NormalizeCodeText(SrcCol.ComputedSource, True), NormalizeCodeText(TgtCol.ComputedSource, True))) then
-          begin
-            TempSql := BuildDropColumnDDL(ADbType, SrcTbl.TableName, TgtCol.ColumnName) + ';' + LineEnding;
-            if SrcCol.IsComputed then
-              TempSql := TempSql + Format('ALTER TABLE %s ADD %s COMPUTED BY (%s)', [
-                QuoteDbIdent(ADbType, SrcTbl.TableName),
-                QuoteDbIdent(ADbType, SrcCol.ColumnName),
-                Trim(SrcCol.ComputedSource)
-              ])
-            else
-              TempSql := TempSql + BuildAddColumnDDL(
-                ADbType,
-                SrcTbl.TableName,
-                SrcCol.ColumnName,
-                SrcCol.DataType,
-                SrcCol.DefaultValue,
-                SrcCol.NotNull
-              );
-            if SrcCol.IsComputed then
-              NormSrc := 'COMPUTED BY (' + SrcCol.ComputedSource + ')'
-            else
-              NormSrc := SrcCol.DataType;
-            if TgtCol.IsComputed then
-              NormTgt := 'COMPUTED BY (' + TgtCol.ComputedSource + ')'
-            else
-              NormTgt := TgtCol.DataType;
-            InitDiffItem(
-              Item, cocColumn, SrcTbl.TableName + '.' + SrcCol.ColumnName, SrcTbl.TableName,
-              cdsDifferent,
-              'Coluna computada/expressão divergente no destino',
-              NormSrc,
-              NormTgt,
-              TempSql
-            );
-            Result.AddItem(Item);
           end;
         end;
 
