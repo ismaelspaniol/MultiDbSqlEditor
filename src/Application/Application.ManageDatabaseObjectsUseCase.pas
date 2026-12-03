@@ -56,6 +56,7 @@ type
     function LoadFirebirdViewDDL(const AProfile: TConnectionProfile; const AObjectName: string): string;
     function LoadFirebirdProcedureDDL(const AProfile: TConnectionProfile; const AObjectName: string): string;
     function LoadFirebirdTriggerDDL(const AProfile: TConnectionProfile; const AObjectName: string): string;
+    function LoadFirebirdExceptionDDL(const AProfile: TConnectionProfile; const AObjectName: string): string;
     function LoadPostgresViewDDL(const AProfile: TConnectionProfile; const AObjectName: string): string;
     function LoadPostgresProcedureDDL(const AProfile: TConnectionProfile; const AObjectName: string): string;
     function LoadPostgresTriggerDDL(const AProfile: TConnectionProfile; const AObjectName: string): string;
@@ -580,6 +581,39 @@ begin
   Result := Result + LineEnding + TrimRight(TrigSource);
 end;
 
+function TManageDatabaseObjectsUseCase.LoadFirebirdExceptionDDL(
+  const AProfile: TConnectionProfile;
+  const AObjectName: string
+): string;
+var
+  SafeName, MsgText: string;
+  Res: TQueryResult;
+begin
+  SafeName := EscapeSqlString(AObjectName);
+  Res := ExecuteSingleQuery(
+    AProfile,
+    Format(
+      'SELECT RDB$MESSAGE FROM RDB$EXCEPTIONS WHERE RDB$EXCEPTION_NAME = ''%s''',
+      [SafeName]
+    )
+  );
+  try
+    if Res.RowCount = 0 then
+      raise Exception.CreateFmt('Exception "%s" não encontrada.', [AObjectName]);
+    if Res.GetRow(0)[0].IsNull then
+      MsgText := ''
+    else
+      MsgText := Res.GetRow(0)[0].AsText;
+  finally
+    Res.Free;
+  end;
+
+  Result := Format('CREATE OR ALTER EXCEPTION %s ''%s'';', [
+    QuoteDbIdent(dtFirebird, AObjectName),
+    StringReplace(MsgText, '''', '''''', [rfReplaceAll])
+  ]);
+end;
+
 function TManageDatabaseObjectsUseCase.LoadPostgresViewDDL(
   const AProfile: TConnectionProfile;
   const AObjectName: string
@@ -786,6 +820,8 @@ begin
             [QuoteDbIdent(dtFirebird, AObjectName), QuoteDbIdent(dtFirebird, AObjectName), Val]
           );
         end;
+      sokExceptions:
+        Result := LoadFirebirdExceptionDDL(AProfile, AObjectName);
     else
       raise Exception.Create('Tipo de objeto não suportado para edição de DDL.');
     end;
@@ -902,6 +938,7 @@ begin
       sokProcedures: SQL := 'DROP PROCEDURE ' + Ident;
       sokTriggers: SQL := 'DROP TRIGGER ' + Ident;
       sokGenerators: SQL := 'DROP GENERATOR ' + Ident;
+      sokExceptions: SQL := 'DROP EXCEPTION ' + Ident;
     else
       raise Exception.Create('Tipo de objeto inválido para exclusão.');
     end;
@@ -927,6 +964,7 @@ begin
       sokProcedures: ObjName := 'SP_NOVA_PROCEDURE';
       sokTriggers: ObjName := 'TRG_NOVA_TRIGGER';
       sokGenerators: ObjName := 'GEN_NOVO_GENERATOR';
+      sokExceptions: ObjName := 'EX_NOVA_EXCEPTION';
     else
       ObjName := 'NOVO_OBJETO';
     end;
@@ -995,6 +1033,10 @@ begin
       sokGenerators:
         Result :=
           'CREATE GENERATOR ' + QuoteDbIdent(dtFirebird, UpperCase(ObjName)) + ';';
+      sokExceptions:
+        Result :=
+          'CREATE OR ALTER EXCEPTION ' + QuoteDbIdent(dtFirebird, UpperCase(ObjName)) +
+          ' ''Mensagem de erro da exception.'';';
     else
       Result := '';
     end;

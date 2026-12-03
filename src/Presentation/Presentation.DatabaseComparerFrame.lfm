@@ -207,6 +207,9 @@ object DatabaseComparerFrame: TDatabaseComparerFrame
         Control = chkGenerators
       end    
       item
+        Control = chkExceptions
+      end    
+      item
         Control = chkViews
       end    
       item
@@ -292,8 +295,24 @@ object DatabaseComparerFrame: TDatabaseComparerFrame
       State = cbChecked
       TabOrder = 3
     end
-    object chkViews: TCheckBox
+    object chkExceptions: TCheckBox
       Left = 358
+      Height = 19
+      Top = 4
+      Width = 76
+      Anchors = []
+      AutoSize = True
+      BorderSpacing.Left = 2
+      BorderSpacing.Top = 2
+      BorderSpacing.Right = 6
+      BorderSpacing.Bottom = 2
+      Caption = 'Exceptions'
+      Checked = True
+      State = cbChecked
+      TabOrder = 4
+    end
+    object chkViews: TCheckBox
+      Left = 440
       Height = 19
       Top = 4
       Width = 52
@@ -306,10 +325,10 @@ object DatabaseComparerFrame: TDatabaseComparerFrame
       Caption = 'Views'
       Checked = True
       State = cbChecked
-      TabOrder = 4
+      TabOrder = 5
     end
     object chkProcedures: TCheckBox
-      Left = 416
+      Left = 498
       Height = 19
       Top = 4
       Width = 80
@@ -322,10 +341,10 @@ object DatabaseComparerFrame: TDatabaseComparerFrame
       Caption = 'Procedures'
       Checked = True
       State = cbChecked
-      TabOrder = 5
+      TabOrder = 6
     end
     object chkTriggers: TCheckBox
-      Left = 502
+      Left = 584
       Height = 19
       Top = 4
       Width = 64
@@ -338,10 +357,10 @@ object DatabaseComparerFrame: TDatabaseComparerFrame
       Caption = 'Triggers'
       Checked = True
       State = cbChecked
-      TabOrder = 6
+      TabOrder = 7
     end
     object chkIncludeDrops: TCheckBox
-      Left = 574
+      Left = 656
       Height = 19
       Top = 4
       Width = 132
@@ -352,10 +371,10 @@ object DatabaseComparerFrame: TDatabaseComparerFrame
       BorderSpacing.Right = 8
       BorderSpacing.Bottom = 2
       Caption = 'Incluir DROP extras'
-      TabOrder = 7
+      TabOrder = 8
     end
     object btnSelectAll: TButton
-      Left = 714
+      Left = 796
       Height = 24
       Top = 2
       Width = 84
@@ -368,11 +387,11 @@ object DatabaseComparerFrame: TDatabaseComparerFrame
       Caption = 'Marcar Tudo'
       Constraints.MinHeight = 24
       Enabled = False
-      TabOrder = 8
+      TabOrder = 9
       OnClick = btnSelectAllClick
     end
     object btnSelectNone: TButton
-      Left = 804
+      Left = 886
       Height = 24
       Top = 2
       Width = 94
@@ -385,7 +404,7 @@ object DatabaseComparerFrame: TDatabaseComparerFrame
       Caption = 'Desmarcar Tudo'
       Constraints.MinHeight = 24
       Enabled = False
-      TabOrder = 9
+      TabOrder = 10
       OnClick = btnSelectNoneClick
     end
   end

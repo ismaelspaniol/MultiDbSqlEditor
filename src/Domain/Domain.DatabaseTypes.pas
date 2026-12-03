@@ -27,7 +27,8 @@ type
     sokViews,
     sokProcedures,
     sokTriggers,
-    sokGenerators
+    sokGenerators,
+    sokExceptions
   );
 
 function DatabaseTypeToStr(const AType: TDatabaseType): string;
@@ -128,6 +129,7 @@ begin
     sokProcedures: Result := 'Procedures';
     sokTriggers: Result := 'Triggers';
     sokGenerators: Result := 'Generators / Sequences';
+    sokExceptions: Result := 'Exceptions';
   else
     Result := 'Outros';
   end;

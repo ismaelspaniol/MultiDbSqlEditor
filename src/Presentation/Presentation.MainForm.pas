@@ -1518,7 +1518,7 @@ begin
   case AKind of
     sokTables:
       OpenTableEditorTab(AProfile, AObjectName);
-    sokViews, sokProcedures, sokTriggers:
+    sokViews, sokProcedures, sokTriggers, sokExceptions:
       OpenObjectEditorTab(AProfile, AKind, AObjectName, False);
     sokGenerators:
       begin
@@ -1592,6 +1592,7 @@ begin
     sokProcedures: Prefix := 'Proc';
     sokTriggers: Prefix := 'Trg';
     sokGenerators: Prefix := 'DDL Gen';
+    sokExceptions: Prefix := 'Exc';
   else
     Prefix := 'DDL';
   end;
@@ -2274,6 +2275,8 @@ begin
       Node.DeleteChildren;
       for Cat := Low(TSchemaObjectKind) to High(TSchemaObjectKind) do
       begin
+        if (Cat = sokExceptions) and (Data.Profile <> nil) and (Data.Profile.DatabaseType <> dtFirebird) then
+          Continue;
         CatNode := tvConnections.Items.AddChildObject(
           Node,
           SchemaObjectKindToStr(Cat),
@@ -2636,7 +2639,7 @@ begin
     case Data.Category of
       sokTables:
         OpenTableEditorTab(Data.Profile, Data.ObjectName);
-      sokViews, sokProcedures, sokTriggers:
+      sokViews, sokProcedures, sokTriggers, sokExceptions:
         OpenObjectEditorTab(Data.Profile, Data.Category, Data.ObjectName, False);
       sokGenerators:
         begin
@@ -2839,7 +2842,7 @@ begin
   if miConnImportData <> nil then
     miConnImportData.Enabled := HasConn;
 
-  miEditObject.Visible := IsObj and (Data.Category in [sokTables, sokViews, sokProcedures, sokTriggers, sokGenerators]);
+  miEditObject.Visible := IsObj and (Data.Category in [sokTables, sokViews, sokProcedures, sokTriggers, sokGenerators, sokExceptions]);
   if IsObj and (Data.Category = sokTables) then
     miEditObject.Caption := 'Abrir Tabela (Estrutura / Triggers / Dados)'
   else if IsObj and (Data.Category = sokGenerators) then
@@ -2847,11 +2850,11 @@ begin
   else
     miEditObject.Caption := 'Editar / Ver DDL';
 
-  miViewObjectDDL.Visible := IsObj and (Data.Category in [sokTables, sokViews, sokProcedures, sokTriggers, sokGenerators]);
+  miViewObjectDDL.Visible := IsObj and (Data.Category in [sokTables, sokViews, sokProcedures, sokTriggers, sokGenerators, sokExceptions]);
   miViewObjectData.Visible := IsObj and (Data.Category in [sokTables, sokViews]);
-  miNewObject.Visible := (IsCat or IsObj) and (Data.Category in [sokViews, sokProcedures, sokTriggers, sokGenerators]);
+  miNewObject.Visible := (IsCat or IsObj) and (Data.Category in [sokViews, sokProcedures, sokTriggers, sokGenerators, sokExceptions]);
   miRefreshCategory.Visible := IsCat or IsObj;
-  miDropObject.Visible := IsObj and (Data.Category in [sokTables, sokViews, sokProcedures, sokTriggers, sokGenerators]) and
+  miDropObject.Visible := IsObj and (Data.Category in [sokTables, sokViews, sokProcedures, sokTriggers, sokGenerators, sokExceptions]) and
     not ((Data.Profile <> nil) and (Data.Profile.DatabaseType = dtPostgreSQL) and (Data.Category = sokTriggers));
   miSepObj.Visible := miEditObject.Visible or miViewObjectDDL.Visible or miViewObjectData.Visible or
     miNewObject.Visible or miRefreshCategory.Visible or miDropObject.Visible;
@@ -2966,7 +2969,7 @@ begin
     if TGeneratorForm.Execute(Data.Profile, Data.ObjectName, FManageObjects, WasDropped) and WasDropped then
       ReloadCategoryForProfile(Data.Profile.Id, sokGenerators);
   end
-  else if Data.Category in [sokViews, sokProcedures, sokTriggers] then
+  else if Data.Category in [sokViews, sokProcedures, sokTriggers, sokExceptions] then
     OpenObjectEditorTab(Data.Profile, Data.Category, Data.ObjectName, False);
 end;
 
@@ -3031,7 +3034,7 @@ begin
     else
       StatusBar1.SimpleText := 'Criação de Generator cancelada.';
   end
-  else if Data.Category in [sokViews, sokProcedures, sokTriggers] then
+  else if Data.Category in [sokViews, sokProcedures, sokTriggers, sokExceptions] then
     OpenObjectEditorTab(Data.Profile, Data.Category, '', True);
 end;
 

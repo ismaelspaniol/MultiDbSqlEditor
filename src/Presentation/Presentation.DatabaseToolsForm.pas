@@ -422,7 +422,10 @@ begin
           'FROM RDB$PROCEDURES WHERE COALESCE(RDB$SYSTEM_FLAG, 0) = 0 AND (RDB$PROCEDURE_NAME CONTAINING ''' + TermFbEsc + ''' OR RDB$PROCEDURE_SOURCE CONTAINING ''' + TermFbEsc + ''') ' +
           'UNION ALL ' +
           'SELECT CAST(''Trigger'' AS VARCHAR(20)), TRIM(RDB$TRIGGER_NAME), CAST(''Tabela: '' || TRIM(COALESCE(RDB$RELATION_NAME, '''')) AS VARCHAR(128)), RDB$TRIGGER_SOURCE ' +
-          'FROM RDB$TRIGGERS WHERE COALESCE(RDB$SYSTEM_FLAG, 0) = 0 AND (RDB$TRIGGER_NAME CONTAINING ''' + TermFbEsc + ''' OR RDB$TRIGGER_SOURCE CONTAINING ''' + TermFbEsc + ''')';
+          'FROM RDB$TRIGGERS WHERE COALESCE(RDB$SYSTEM_FLAG, 0) = 0 AND (RDB$TRIGGER_NAME CONTAINING ''' + TermFbEsc + ''' OR RDB$TRIGGER_SOURCE CONTAINING ''' + TermFbEsc + ''') ' +
+          'UNION ALL ' +
+          'SELECT CAST(''Exception'' AS VARCHAR(20)), TRIM(RDB$EXCEPTION_NAME), CAST(''Mensagem da Exception'' AS VARCHAR(128)), CAST(COALESCE(RDB$MESSAGE, '''') AS BLOB SUB_TYPE TEXT) ' +
+          'FROM RDB$EXCEPTIONS WHERE COALESCE(RDB$SYSTEM_FLAG, 0) = 0 AND (RDB$EXCEPTION_NAME CONTAINING ''' + TermFbEsc + ''' OR COALESCE(RDB$MESSAGE, '''') CONTAINING ''' + TermFbEsc + ''')';
       end
       else if Profile.DatabaseType = dtPostgreSQL then
       begin
@@ -488,6 +491,8 @@ begin
               AddHit(sokViews, 'View', ObjText, Det, SourceText)
             else if SameText(CatText, 'Procedure') then
               AddHit(sokProcedures, 'Procedure', ObjText, Det, SourceText)
+            else if SameText(CatText, 'Exception') then
+              AddHit(sokExceptions, 'Exception', ObjText, Det, SourceText)
             else
               AddHit(sokTriggers, 'Trigger', ObjText, Det, SourceText);
             FHits[HitCount - 1].Detail := Det + ' | ' + LineTxt;

@@ -290,6 +290,7 @@ begin
         ExpectedAltKw := 'FUNCTION';
       end;
     sokTriggers: ExpectedKw := 'TRIGGER';
+    sokExceptions: ExpectedKw := 'EXCEPTION';
   else
     Exit;
   end;
@@ -372,6 +373,7 @@ begin
     sokProcedures: KindLabel := 'Procedure';
     sokTriggers: KindLabel := 'Trigger';
     sokGenerators: KindLabel := 'Generator';
+    sokExceptions: KindLabel := 'Exception';
   else
     KindLabel := 'Objeto';
   end;
@@ -546,6 +548,7 @@ begin
               sokViews: Prefix := 'View';
               sokProcedures: Prefix := 'Proc';
               sokTriggers: Prefix := 'Trg';
+              sokExceptions: Prefix := 'Exc';
             else
               Prefix := 'DDL';
             end;

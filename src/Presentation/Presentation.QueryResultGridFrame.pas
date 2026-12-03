@@ -135,13 +135,19 @@ type
     FFilteredRowIndices: array of Integer;
     FFilterActive: Boolean;
     FUpdatingFilterUI: Boolean;
+    FNavigationEnabled: Boolean;
+    btnGoToLastRow: TButton;
     FOnNeedMoreRows: TNotifyEvent;
+    FOnRequestFetchAll: TNotifyEvent;
     FOnExportedCsv: TResultGridExportedEvent;
     FOnUpdateCell: TResultGridUpdateCellEvent;
     FOnInsertRow: TResultGridInsertRowEvent;
     FOnDeleteRow: TResultGridDeleteRowEvent;
     FOnBeforePopup: TResultGridPopupEvent;
     procedure EnsureExtendedControls;
+    procedure btnGoToLastRowClick(Sender: TObject);
+    procedure SetNavigationEnabled(const AValue: Boolean);
+    procedure UpdateNavigationButtonsState;
     procedure grdResultsSelection(Sender: TObject; aCol, aRow: Integer);
     procedure edtQuickFilterChange(Sender: TObject);
     procedure edtQuickFilterKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -210,10 +216,14 @@ type
     function CanExportCsv: Boolean;
     function ExportToCsv: Boolean;
     function IsNearBottom(const AThreshold: Integer = 10): Boolean;
+    procedure ScrollToLastRow;
+    procedure GoToLastRow;
     property SortingEnabled: Boolean read FSortingEnabled write FSortingEnabled;
     property ExportEnabled: Boolean read FExportEnabled write FExportEnabled;
+    property NavigationEnabled: Boolean read FNavigationEnabled write SetNavigationEnabled;
     property EmptyMessage: string read FEmptyMessage write SetEmptyMessage;
     property OnNeedMoreRows: TNotifyEvent read FOnNeedMoreRows write FOnNeedMoreRows;
+    property OnRequestFetchAll: TNotifyEvent read FOnRequestFetchAll write FOnRequestFetchAll;
     property OnExportedCsv: TResultGridExportedEvent read FOnExportedCsv write FOnExportedCsv;
     property OnUpdateCell: TResultGridUpdateCellEvent read FOnUpdateCell write FOnUpdateCell;
     property OnInsertRow: TResultGridInsertRowEvent read FOnInsertRow write FOnInsertRow;
@@ -239,6 +249,7 @@ begin
   FHasPendingEdit := False;
   FFilterActive := False;
   FUpdatingFilterUI := False;
+  FNavigationEnabled := True;
   FEmptyMessage := 'Nenhuma consulta executada.';
   EnsureExtendedControls;
 end;
@@ -387,6 +398,30 @@ begin
 
   if grdResults <> nil then
     grdResults.OnSelection := @grdResultsSelection;
+
+  if pnlGridFooter <> nil then
+  begin
+    pnlGridFooter.AutoSize := False;
+    pnlGridFooter.Height := 30;
+    pnlGridFooter.Constraints.MinHeight := 30;
+    if lblGridSummary <> nil then
+      lblGridSummary.Layout := tlCenter;
+
+    btnGoToLastRow := TButton.Create(Self);
+    btnGoToLastRow.Parent := pnlGridFooter;
+    btnGoToLastRow.Align := alRight;
+    btnGoToLastRow.AutoSize := True;
+    btnGoToLastRow.Constraints.MinWidth := 125;
+    btnGoToLastRow.BorderSpacing.Top := 2;
+    btnGoToLastRow.BorderSpacing.Bottom := 2;
+    btnGoToLastRow.BorderSpacing.Right := 4;
+    btnGoToLastRow.BorderSpacing.Left := 6;
+    btnGoToLastRow.Caption := 'Último Registro >>';
+    btnGoToLastRow.Hint := 'Ir até o último registro (carrega os registros restantes se necessário)';
+    btnGoToLastRow.ShowHint := True;
+    btnGoToLastRow.Enabled := False;
+    btnGoToLastRow.OnClick := @btnGoToLastRowClick;
+  end;
 
   if dlgSaveCsv <> nil then
   begin
@@ -587,6 +622,7 @@ begin
     grdResults.Invalidate;
     UpdateSummaryText;
     UpdateSidePanelContent;
+    UpdateNavigationButtonsState;
     Exit;
   end;
 
@@ -598,6 +634,7 @@ begin
   grdResults.Invalidate;
   UpdateSummaryText;
   UpdateSidePanelContent;
+  UpdateNavigationButtonsState;
 end;
 
 procedure TQueryResultGridFrame.RefreshRowCount;
@@ -613,6 +650,7 @@ begin
     grdResults.RowCount := Max(1, FResult.RowCount + 1);
   UpdateSummaryText;
   UpdateSidePanelContent;
+  UpdateNavigationButtonsState;
 end;
 
 procedure TQueryResultGridFrame.UpdateSummaryText;
@@ -729,6 +767,78 @@ end;
 function TQueryResultGridFrame.IsNearBottom(const AThreshold: Integer): Boolean;
 begin
   Result := (grdResults.TopRow + grdResults.VisibleRowCount >= grdResults.RowCount - AThreshold);
+end;
+
+procedure TQueryResultGridFrame.SetNavigationEnabled(const AValue: Boolean);
+begin
+  if FNavigationEnabled = AValue then
+    Exit;
+  FNavigationEnabled := AValue;
+  UpdateNavigationButtonsState;
+end;
+
+procedure TQueryResultGridFrame.UpdateNavigationButtonsState;
+begin
+  if btnGoToLastRow <> nil then
+    btnGoToLastRow.Enabled := FNavigationEnabled and (FResult <> nil) and
+      FResult.HasResultSet and (VisibleDataRowCount > 0);
+end;
+
+procedure TQueryResultGridFrame.ScrollToLastRow;
+var
+  LastGridRow, TargetTop: Integer;
+begin
+  if (FResult = nil) or (not FResult.HasResultSet) or (VisibleDataRowCount <= 0) then
+    Exit;
+
+  if grdResults.EditorMode then
+    grdResults.EditorMode := False;
+
+  LastGridRow := Min(VisibleDataRowCount, grdResults.RowCount - 1);
+  if LastGridRow < 1 then
+    Exit;
+
+  if (grdResults.Col < 0) or (grdResults.Col >= grdResults.ColCount) then
+    grdResults.Col := 0;
+  grdResults.Row := LastGridRow;
+  TargetTop := Max(1, LastGridRow - Max(1, grdResults.VisibleRowCount) + 1);
+  grdResults.TopRow := TargetTop;
+  grdResults.Invalidate;
+  UpdateSummaryText;
+  UpdateSidePanelContent;
+  UpdateEditButtonsState;
+  if grdResults.CanFocus then
+    grdResults.SetFocus;
+end;
+
+procedure TQueryResultGridFrame.GoToLastRow;
+begin
+  if (not FNavigationEnabled) or (FResult = nil) or (not FResult.HasResultSet) or (VisibleDataRowCount <= 0) then
+    Exit;
+
+  if FResult.HasMoreRows then
+  begin
+    if Assigned(FOnRequestFetchAll) then
+    begin
+      FOnRequestFetchAll(Self);
+      Exit;
+    end;
+
+    Screen.Cursor := crHourGlass;
+    try
+      FResult.FetchAll;
+      RefreshRowCount;
+    finally
+      Screen.Cursor := crDefault;
+    end;
+  end;
+
+  ScrollToLastRow;
+end;
+
+procedure TQueryResultGridFrame.btnGoToLastRowClick(Sender: TObject);
+begin
+  GoToLastRow;
 end;
 
 procedure TQueryResultGridFrame.grdResultsTopLeftChanged(Sender: TObject);
@@ -1425,6 +1535,7 @@ begin
     grdResults.RowCount := 1;
     UpdateSummaryText;
     UpdateSidePanelContent;
+    UpdateNavigationButtonsState;
     Exit;
   end;
 
@@ -1443,6 +1554,7 @@ begin
     UpdateSummaryText;
     UpdateSidePanelContent;
     UpdateEditButtonsState;
+    UpdateNavigationButtonsState;
     Exit;
   end;
 
@@ -1488,6 +1600,7 @@ begin
   UpdateSummaryText;
   UpdateSidePanelContent;
   UpdateEditButtonsState;
+  UpdateNavigationButtonsState;
 end;
 
 procedure TQueryResultGridFrame.edtQuickFilterChange(Sender: TObject);

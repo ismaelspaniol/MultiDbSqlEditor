@@ -133,6 +133,7 @@ type
     FExtraSelectStatements: TStringList;
     FExtraResultObjects: array of TQueryResult;
     FPinnedCounter: Integer;
+    FScrollToLastAfterFetchAll: Boolean;
     FConnSearchCtrl: TConnectionComboSearchController;
     FOnExecutionStateChanged: TExecutionStateChangedEvent;
     FOnOpenObject: TOpenDbObjectLinkEvent;
@@ -155,6 +156,7 @@ type
       const AMessage: string
     );
     procedure HandleGridNeedMoreRows(Sender: TObject);
+    procedure HandleGridRequestFetchAll(Sender: TObject);
     procedure HandleGridExportedCsv(Sender: TObject; const AFileName: string);
     function TryExtractSingleTableFromSelect(const ASQL: string): string;
     function HandleGridUpdateCell(const ARowIndex, AColIndex: Integer; const AOldRow: TQueryRow;
@@ -329,6 +331,7 @@ begin
     FResultGrid.Align := alClient;
     FResultGrid.EmptyMessage := 'Nenhuma consulta executada.';
     FResultGrid.OnNeedMoreRows := @HandleGridNeedMoreRows;
+    FResultGrid.OnRequestFetchAll := @HandleGridRequestFetchAll;
     FResultGrid.OnExportedCsv := @HandleGridExportedCsv;
     FResultGrid.OnUpdateCell := @HandleGridUpdateCell;
     FResultGrid.OnInsertRow := @HandleGridInsertRow;
@@ -1242,6 +1245,28 @@ begin
   TryFetchMoreRows;
 end;
 
+procedure TSqlEditorFrame.HandleGridRequestFetchAll(Sender: TObject);
+begin
+  if FIsExecuting or FIsFetchingMore then
+    Exit;
+  if (FLastResult = nil) or (not FLastResult.HasResultSet) then
+    Exit;
+
+  if FLastResult.HasMoreRows then
+  begin
+    FScrollToLastAfterFetchAll := True;
+    btnFetchAllClick(nil);
+    if not FIsFetchingMore then
+    begin
+      FScrollToLastAfterFetchAll := False;
+      if FResultGrid <> nil then
+        FResultGrid.ScrollToLastRow;
+    end;
+  end
+  else if FResultGrid <> nil then
+    FResultGrid.ScrollToLastRow;
+end;
+
 procedure TSqlEditorFrame.HandleGridExportedCsv(Sender: TObject; const AFileName: string);
 begin
   LogMessage('Resultado exportado para CSV: ' + AFileName);
@@ -1387,6 +1412,7 @@ begin
   begin
     FResultGrid.SortingEnabled := False;
     FResultGrid.ExportEnabled := False;
+    FResultGrid.NavigationEnabled := False;
   end;
 
   ElapsedStr := FormatElapsedSeconds;
@@ -1446,6 +1472,7 @@ begin
   begin
     FResultGrid.SortingEnabled := True;
     FResultGrid.ExportEnabled := True;
+    FResultGrid.NavigationEnabled := True;
   end;
 end;
 
@@ -1460,6 +1487,8 @@ var
 begin
   if AWorker <> FActiveWorker then
     Exit;
+
+  FScrollToLastAfterFetchAll := False;
 
   WasCancel := FCancelRequested or AWorker.WasCancelled;
   AutoLowRam := FAutoCancelledByLowOsRam;
@@ -1648,7 +1677,16 @@ begin
       FLastResult.ExecutionTimeMs := FLastResult.ExecutionTimeMs + AWorker.ElapsedMs;
 
       if FResultGrid <> nil then
+      begin
         FResultGrid.RefreshRowCount;
+        if FScrollToLastAfterFetchAll then
+        begin
+          FScrollToLastAfterFetchAll := False;
+          FResultGrid.ScrollToLastRow;
+        end;
+      end
+      else
+        FScrollToLastAfterFetchAll := False;
       UpdateDataTabCaption;
       UpdatePerformanceUI;
       btnExportCsv.Enabled := FLastResult.HasResultSet and (FLastResult.RowCount > 0);
@@ -1667,6 +1705,7 @@ begin
     end
     else
     begin
+      FScrollToLastAfterFetchAll := False;
       if RemCursor <> nil then
         RemCursor.CloseCursor;
       StatusMsg := 'Fetch All finalizado.';
@@ -1999,6 +2038,7 @@ end;
 
 procedure TSqlEditorFrame.btnExecuteClick(Sender: TObject);
 begin
+  FScrollToLastAfterFetchAll := False;
   ExecuteCurrentSQL;
 end;
 

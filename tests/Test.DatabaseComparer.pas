@@ -25,6 +25,10 @@ type
     procedure TestFirebirdNewRegularColumnEmittedBeforeComputedColumn;
     procedure TestFirebirdMissingComputedColumnNoDoubleParens;
     procedure TestFirebirdRegularToComputedConversionUsesDropAdd;
+    procedure TestFirebirdMissingExceptionEmittedBeforeTrigger;
+    procedure TestFirebirdDifferentExceptionMessageAndLineEndings;
+    procedure TestFirebirdExtraExceptionDropEmittedAfterTriggers;
+    procedure TestFirebirdExceptionsOptionDisabled;
   end;
 
 implementation
@@ -185,6 +189,164 @@ begin
         'ALTER TABLE DOMINGOS_FERIADOS ADD DIAS_REPOUSO COMPUTED BY (DOMINGOS + FERIADOS)',
         Res.Items[0].UpdateSQL
       );
+    finally
+      Res.Free;
+    end;
+  finally
+    TgtSnap.Free;
+    SrcSnap.Free;
+  end;
+end;
+
+procedure TTestDatabaseComparer.TestFirebirdMissingExceptionEmittedBeforeTrigger;
+var
+  SrcSnap, TgtSnap: TDatabaseSchemaSnapshot;
+  Opts: TCompareOptions;
+  Res: TCompareResult;
+  Script: string;
+  PosEx, PosTrig: Integer;
+begin
+  Opts := DefaultCompareOptions;
+  SrcSnap := TDatabaseSchemaSnapshot.Create;
+  TgtSnap := TDatabaseSchemaSnapshot.Create;
+  try
+    SrcSnap.AddException('EX_APURACAO_CBS', 'Apuração ''CBS'' inválida');
+    SrcSnap.AddTrigger(
+      'TR_PCP_PEDIDOS_BIU0',
+      'PCP_PEDIDOS',
+      'CREATE OR ALTER TRIGGER TR_PCP_PEDIDOS_BIU0 FOR PCP_PEDIDOS' + LineEnding +
+      'ACTIVE BEFORE INSERT OR UPDATE POSITION 0' + LineEnding +
+      'AS' + LineEnding +
+      'BEGIN' + LineEnding +
+      '  EXCEPTION EX_APURACAO_CBS;' + LineEnding +
+      'END'
+    );
+
+    Res := CompareSnapshots(dtFirebird, False, SrcSnap, TgtSnap, Opts);
+    try
+      AssertEquals(2, Length(Res.Items));
+      AssertEquals(Ord(cocException), Ord(Res.Items[0].Category));
+      AssertEquals(Ord(cdsMissingInTarget), Ord(Res.Items[0].Status));
+      AssertTrue(Res.Items[0].Selected);
+      AssertFalse(Res.Items[0].NeedsSetTerm);
+      AssertEquals(
+        'CREATE OR ALTER EXCEPTION EX_APURACAO_CBS ''Apuração ''''CBS'''' inválida''',
+        Res.Items[0].UpdateSQL
+      );
+      AssertEquals(Ord(cocTrigger), Ord(Res.Items[1].Category));
+
+      Script := Res.BuildCombinedScript(True);
+      PosEx := Pos('CREATE OR ALTER EXCEPTION EX_APURACAO_CBS', Script);
+      PosTrig := Pos('CREATE OR ALTER TRIGGER TR_PCP_PEDIDOS_BIU0', Script);
+      AssertTrue(PosEx > 0);
+      AssertTrue(PosTrig > PosEx);
+    finally
+      Res.Free;
+    end;
+  finally
+    TgtSnap.Free;
+    SrcSnap.Free;
+  end;
+end;
+
+procedure TTestDatabaseComparer.TestFirebirdDifferentExceptionMessageAndLineEndings;
+var
+  SrcSnap, TgtSnap: TDatabaseSchemaSnapshot;
+  Opts: TCompareOptions;
+  Res: TCompareResult;
+begin
+  Opts := DefaultCompareOptions;
+
+  { Caso 1: Mensagem diferente }
+  SrcSnap := TDatabaseSchemaSnapshot.Create;
+  TgtSnap := TDatabaseSchemaSnapshot.Create;
+  try
+    SrcSnap.AddException('EX_TESTE', 'Nova mensagem');
+    TgtSnap.AddException('EX_TESTE', 'Mensagem antiga');
+
+    Res := CompareSnapshots(dtFirebird, False, SrcSnap, TgtSnap, Opts);
+    try
+      AssertEquals(1, Length(Res.Items));
+      AssertEquals(Ord(cocException), Ord(Res.Items[0].Category));
+      AssertEquals(Ord(cdsDifferent), Ord(Res.Items[0].Status));
+      AssertTrue(Res.Items[0].Selected);
+      AssertEquals('CREATE OR ALTER EXCEPTION EX_TESTE ''Nova mensagem''', Res.Items[0].UpdateSQL);
+    finally
+      Res.Free;
+    end;
+  finally
+    TgtSnap.Free;
+    SrcSnap.Free;
+  end;
+
+  { Caso 2: Mesma mensagem diferindo apenas em CRLF vs LF }
+  SrcSnap := TDatabaseSchemaSnapshot.Create;
+  TgtSnap := TDatabaseSchemaSnapshot.Create;
+  try
+    SrcSnap.AddException('EX_TESTE', 'Linha 1' + #13#10 + 'Linha 2');
+    TgtSnap.AddException('EX_TESTE', 'Linha 1' + #10 + 'Linha 2');
+
+    Res := CompareSnapshots(dtFirebird, False, SrcSnap, TgtSnap, Opts);
+    try
+      AssertEquals(0, Length(Res.Items));
+    finally
+      Res.Free;
+    end;
+  finally
+    TgtSnap.Free;
+    SrcSnap.Free;
+  end;
+end;
+
+procedure TTestDatabaseComparer.TestFirebirdExtraExceptionDropEmittedAfterTriggers;
+var
+  SrcSnap, TgtSnap: TDatabaseSchemaSnapshot;
+  Opts: TCompareOptions;
+  Res: TCompareResult;
+begin
+  Opts := DefaultCompareOptions;
+  Opts.IncludeDropsForExtraObjects := True;
+  SrcSnap := TDatabaseSchemaSnapshot.Create;
+  TgtSnap := TDatabaseSchemaSnapshot.Create;
+  try
+    TgtSnap.AddException('EX_OLD', 'Obsoleta');
+    TgtSnap.AddTrigger('TR_OLD', 'TABELA', 'CREATE OR ALTER TRIGGER TR_OLD FOR TABELA ACTIVE BEFORE INSERT POSITION 0 AS BEGIN END');
+
+    Res := CompareSnapshots(dtFirebird, False, SrcSnap, TgtSnap, Opts);
+    try
+      AssertEquals(2, Length(Res.Items));
+      AssertEquals(Ord(cocTrigger), Ord(Res.Items[0].Category));
+      AssertEquals(Ord(cdsExtraInTarget), Ord(Res.Items[0].Status));
+      AssertEquals('DROP TRIGGER TR_OLD', Res.Items[0].UpdateSQL);
+
+      AssertEquals(Ord(cocException), Ord(Res.Items[1].Category));
+      AssertEquals(Ord(cdsExtraInTarget), Ord(Res.Items[1].Status));
+      AssertFalse(Res.Items[1].Selected);
+      AssertEquals('DROP EXCEPTION EX_OLD', Res.Items[1].UpdateSQL);
+    finally
+      Res.Free;
+    end;
+  finally
+    TgtSnap.Free;
+    SrcSnap.Free;
+  end;
+end;
+
+procedure TTestDatabaseComparer.TestFirebirdExceptionsOptionDisabled;
+var
+  SrcSnap, TgtSnap: TDatabaseSchemaSnapshot;
+  Opts: TCompareOptions;
+  Res: TCompareResult;
+begin
+  Opts := DefaultCompareOptions;
+  Opts.CompareExceptions := False;
+  SrcSnap := TDatabaseSchemaSnapshot.Create;
+  TgtSnap := TDatabaseSchemaSnapshot.Create;
+  try
+    SrcSnap.AddException('EX_APURACAO_CBS', 'Erro CBS');
+    Res := CompareSnapshots(dtFirebird, False, SrcSnap, TgtSnap, Opts);
+    try
+      AssertEquals(0, Length(Res.Items));
     finally
       Res.Free;
     end;

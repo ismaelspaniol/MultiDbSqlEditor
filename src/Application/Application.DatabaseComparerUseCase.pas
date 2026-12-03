@@ -27,10 +27,18 @@ type
     DDL: string;
   end;
 
+  TSnapshotExceptionItem = class
+  public
+    Name: string;
+    MessageText: string;
+    DDL: string;
+  end;
+
   { Snapshot completo de metadados de uma base para comparação rápida em memória }
   TDatabaseSchemaSnapshot = class
   public
     Generators: TStringList;
+    Exceptions: TStringList;
     Tables: TStringList;
     Views: TStringList;
     Procedures: TStringList;
@@ -41,6 +49,8 @@ type
     function FindOrAddTable(const ATableName: string): TTableStructure;
     procedure AddGenerator(const AName: string);
     function HasGenerator(const AName: string): Boolean;
+    procedure AddException(const AName, AMessageText: string);
+    function FindException(const AName: string): TSnapshotExceptionItem;
     procedure AddView(const AName, ADDL: string);
     function FindView(const AName: string): TSnapshotCodeItem;
     procedure AddProcedure(const AName, ADDL: string);
@@ -191,6 +201,20 @@ begin
   Domain.SqlScriptUtils.SplitSqlScriptStatements(AScript, ADbType, ATarget);
 end;
 
+function NormalizeExceptionLineEndings(const AStr: string): string;
+begin
+  Result := StringReplace(AStr, #13#10, #10, [rfReplaceAll]);
+  Result := StringReplace(Result, #13, #10, [rfReplaceAll]);
+end;
+
+function BuildFirebirdExceptionDDL(const AName, AMessageText: string): string;
+begin
+  Result := Format('CREATE OR ALTER EXCEPTION %s %s', [
+    QuoteDbIdent(dtFirebird, AName),
+    '''' + StringReplace(AMessageText, '''', '''''', [rfReplaceAll]) + ''''
+  ]);
+end;
+
 { TDatabaseSchemaSnapshot }
 
 constructor TDatabaseSchemaSnapshot.Create;
@@ -200,6 +224,12 @@ begin
   Generators.CaseSensitive := False;
   Generators.Sorted := True;
   Generators.Duplicates := dupIgnore;
+
+  Exceptions := TStringList.Create;
+  Exceptions.OwnsObjects := True;
+  Exceptions.CaseSensitive := False;
+  Exceptions.Sorted := True;
+  Exceptions.Duplicates := dupIgnore;
 
   Tables := TStringList.Create;
   Tables.OwnsObjects := True;
@@ -232,6 +262,7 @@ begin
   Procedures.Free;
   Views.Free;
   Tables.Free;
+  Exceptions.Free;
   Generators.Free;
   inherited Destroy;
 end;
@@ -270,6 +301,38 @@ var
   Idx: Integer;
 begin
   Result := Generators.Find(Trim(AName), Idx);
+end;
+
+procedure TDatabaseSchemaSnapshot.AddException(const AName, AMessageText: string);
+var
+  Item: TSnapshotExceptionItem;
+  Clean: string;
+  Idx: Integer;
+begin
+  Clean := Trim(AName);
+  if Clean = '' then
+    Exit;
+  if Exceptions.Find(Clean, Idx) then
+  begin
+    Item := TSnapshotExceptionItem(Exceptions.Objects[Idx]);
+    Item.MessageText := AMessageText;
+    Item.DDL := BuildFirebirdExceptionDDL(Clean, AMessageText);
+    Exit;
+  end;
+  Item := TSnapshotExceptionItem.Create;
+  Item.Name := Clean;
+  Item.MessageText := AMessageText;
+  Item.DDL := BuildFirebirdExceptionDDL(Clean, AMessageText);
+  Exceptions.AddObject(Clean, Item);
+end;
+
+function TDatabaseSchemaSnapshot.FindException(const AName: string): TSnapshotExceptionItem;
+var
+  Idx: Integer;
+begin
+  Result := nil;
+  if Exceptions.Find(Trim(AName), Idx) then
+    Result := TSnapshotExceptionItem(Exceptions.Objects[Idx]);
 end;
 
 procedure TDatabaseSchemaSnapshot.AddView(const AName, ADDL: string);
@@ -471,6 +534,7 @@ var
   SrcUQ, TgtUQ: TTableUniqueConstraintInfo;
   SrcChk, TgtChk: TTableCheckConstraintInfo;
   SrcCode, TgtCode: TSnapshotCodeItem;
+  SrcEx, TgtEx: TSnapshotExceptionItem;
   OrderedCodeList: TList;
   EditStmts: TStringList;
   NormSrc, NormTgt, TempSql, TblIdent, DiffSummary: string;
@@ -735,6 +799,34 @@ begin
           );
           Result.AddItem(Item);
         end;
+      end;
+    end;
+  end;
+
+  { 1b. Exceptions (Firebird - antes de Views/Procedures/Triggers) }
+  if (ADbType = dtFirebird) and AOptions.CompareExceptions then
+  begin
+    for I := 0 to ASource.Exceptions.Count - 1 do
+    begin
+      SrcEx := TSnapshotExceptionItem(ASource.Exceptions.Objects[I]);
+      TgtEx := ATarget.FindException(SrcEx.Name);
+      if TgtEx = nil then
+      begin
+        InitDiffItem(
+          Item, cocException, SrcEx.Name, '',
+          cdsMissingInTarget, 'Exception ausente no destino',
+          SrcEx.DDL, '', SrcEx.DDL
+        );
+        Result.AddItem(Item);
+      end
+      else if NormalizeExceptionLineEndings(SrcEx.MessageText) <> NormalizeExceptionLineEndings(TgtEx.MessageText) then
+      begin
+        InitDiffItem(
+          Item, cocException, SrcEx.Name, '',
+          cdsDifferent, 'Mensagem da Exception diferente no destino',
+          SrcEx.DDL, TgtEx.DDL, SrcEx.DDL
+        );
+        Result.AddItem(Item);
       end;
     end;
   end;
@@ -1494,6 +1586,25 @@ begin
       end;
     end;
   end;
+
+  { 9b. Exceptions extras no destino (DROP opcional ao final) }
+  if (ADbType = dtFirebird) and AOptions.CompareExceptions and AOptions.IncludeDropsForExtraObjects then
+  begin
+    for I := 0 to ATarget.Exceptions.Count - 1 do
+    begin
+      TgtEx := TSnapshotExceptionItem(ATarget.Exceptions.Objects[I]);
+      if ASource.FindException(TgtEx.Name) = nil then
+      begin
+        TempSql := 'DROP EXCEPTION ' + QuoteDbIdent(dtFirebird, TgtEx.Name);
+        InitDiffItem(
+          Item, cocException, TgtEx.Name, '',
+          cdsExtraInTarget, 'Exception existe apenas no destino',
+          '', TgtEx.DDL, TempSql
+        );
+        Result.AddItem(Item);
+      end;
+    end;
+  end;
 end;
 
 { TDatabaseComparerUseCase }
@@ -1547,6 +1658,26 @@ begin
   try
     for I := 0 to Res.RowCount - 1 do
       ASnap.AddGenerator(Res.GetRow(I)[0].AsText);
+  finally
+    Res.Free;
+  end;
+
+  { 1b. Exceptions }
+  Res := ExecChecked(
+    'SELECT TRIM(RDB$EXCEPTION_NAME), RDB$MESSAGE ' +
+    'FROM RDB$EXCEPTIONS ' +
+    'WHERE COALESCE(RDB$SYSTEM_FLAG, 0) = 0 ' +
+    'ORDER BY 1'
+  );
+  try
+    for I := 0 to Res.RowCount - 1 do
+    begin
+      Row := Res.GetRow(I);
+      if Row[1].IsNull then
+        ASnap.AddException(Row[0].AsText, '')
+      else
+        ASnap.AddException(Row[0].AsText, Row[1].AsText);
+    end;
   finally
     Res.Free;
   end;
@@ -2771,6 +2902,16 @@ begin
             if Length(StmtPreview) > 100 then
               StmtPreview := Copy(StmtPreview, 1, 100) + '...';
             AppendLog(Format('[%d/%d] Executando: %s', [I + 1, Stmts.Count, StmtPreview]));
+
+            if SameText(NormalizeCodeText(Stmts[I], True), 'COMMIT') or
+               SameText(NormalizeCodeText(Stmts[I], True), 'COMMIT WORK') or
+               SameText(NormalizeCodeText(Stmts[I], True), 'COMMIT TRANSACTION') then
+            begin
+              Session.Commit;
+              Session.StartTransaction;
+              Inc(FExecutedCount);
+              Continue;
+            end;
 
             Res := Session.ExecuteSQL(Stmts[I], False, 0);
             try

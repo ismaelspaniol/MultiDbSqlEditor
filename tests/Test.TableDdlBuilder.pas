@@ -19,6 +19,7 @@ type
     procedure TestBuildCreateIndexDDL;
     procedure TestBuildFirebirdTriggerDDL;
     procedure TestComputedColumnDDL;
+    procedure TestResolveExceptionDependencyKind;
   end;
 
 implementation
@@ -132,6 +133,16 @@ begin
     'ALTER TABLE "t" ADD "c" integer GENERATED ALWAYS AS (a + b) STORED',
     BuildAlterComputedColumnDDL(dtPostgreSQL, 't', 'c', 'integer', 'a + b')
   );
+end;
+
+procedure TTestTableDdlBuilder.TestResolveExceptionDependencyKind;
+var
+  Kind: TSchemaObjectKind;
+begin
+  AssertEquals('Exceptions', SchemaObjectKindToStr(sokExceptions));
+  AssertEquals('EXCEPTION', DecodeFirebirdDependencyType(7));
+  AssertTrue(TryResolveDependencyObjectKind(dtFirebird, 'EXCEPTION', Kind));
+  AssertEquals(Ord(sokExceptions), Ord(Kind));
 end;
 
 initialization

@@ -152,7 +152,10 @@ begin
         'FROM RDB$RELATIONS WHERE COALESCE(RDB$SYSTEM_FLAG, 0) = 0 AND RDB$VIEW_BLR IS NOT NULL ' +
         'UNION ALL ' +
         'SELECT TRIM(RDB$PROCEDURE_NAME) AS OBJ_NAME, 2 AS OBJ_KIND ' +
-        'FROM RDB$PROCEDURES WHERE COALESCE(RDB$SYSTEM_FLAG, 0) = 0';
+        'FROM RDB$PROCEDURES WHERE COALESCE(RDB$SYSTEM_FLAG, 0) = 0 ' +
+        'UNION ALL ' +
+        'SELECT TRIM(RDB$EXCEPTION_NAME) AS OBJ_NAME, 3 AS OBJ_KIND ' +
+        'FROM RDB$EXCEPTIONS WHERE COALESCE(RDB$SYSTEM_FLAG, 0) = 0';
 
     Res := FExecMeta(SQL);
     if Res = nil then
@@ -169,6 +172,7 @@ begin
           case KindInt of
             1: Kind := sokViews;
             2: Kind := sokProcedures;
+            3: Kind := sokExceptions;
           else
             Kind := sokTables;
           end;

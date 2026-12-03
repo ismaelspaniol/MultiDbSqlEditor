@@ -55,6 +55,8 @@ begin
         Result := 'SELECT DISTINCT trigger_name FROM information_schema.triggers WHERE trigger_schema = current_schema() ORDER BY 1';
       sokGenerators:
         Result := 'SELECT sequence_name FROM information_schema.sequences WHERE sequence_schema = current_schema() ORDER BY 1';
+      sokExceptions:
+        Result := '';
     end;
   end
   else if ADbType = dtMariaDB then
@@ -74,6 +76,8 @@ begin
         Result := 'SELECT trigger_name FROM information_schema.triggers WHERE trigger_schema = DATABASE() ORDER BY 1';
       sokGenerators:
         Result := 'SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = ''SEQUENCE'' ORDER BY 1';
+      sokExceptions:
+        Result := '';
     end;
   end
   else
@@ -89,6 +93,8 @@ begin
         Result := 'SELECT TRIM(RDB$TRIGGER_NAME) FROM RDB$TRIGGERS WHERE COALESCE(RDB$SYSTEM_FLAG, 0) = 0 ORDER BY 1';
       sokGenerators:
         Result := 'SELECT TRIM(RDB$GENERATOR_NAME) FROM RDB$GENERATORS WHERE COALESCE(RDB$SYSTEM_FLAG, 0) = 0 ORDER BY 1';
+      sokExceptions:
+        Result := 'SELECT TRIM(RDB$EXCEPTION_NAME) FROM RDB$EXCEPTIONS WHERE COALESCE(RDB$SYSTEM_FLAG, 0) = 0 ORDER BY 1';
     end;
   end;
 end;

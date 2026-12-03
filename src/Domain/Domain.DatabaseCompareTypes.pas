@@ -12,6 +12,7 @@ uses
 type
   TCompareObjectCategory = (
     cocGenerator,
+    cocException,
     cocTable,
     cocColumn,
     cocPrimaryKey,
@@ -33,6 +34,7 @@ type
     CompareConstraints: Boolean;
     CompareIndexes: Boolean;
     CompareGenerators: Boolean;
+    CompareExceptions: Boolean;
     CompareViews: Boolean;
     CompareProcedures: Boolean;
     CompareTriggers: Boolean;
@@ -83,6 +85,7 @@ begin
   Result.CompareConstraints := True;
   Result.CompareIndexes := True;
   Result.CompareGenerators := True;
+  Result.CompareExceptions := True;
   Result.CompareViews := True;
   Result.CompareProcedures := True;
   Result.CompareTriggers := True;
@@ -94,6 +97,7 @@ function CompareObjectCategoryToStr(const ACat: TCompareObjectCategory): string;
 begin
   case ACat of
     cocGenerator: Result := 'Generator / Seq';
+    cocException: Result := 'Exception';
     cocTable: Result := 'Tabela';
     cocColumn: Result := 'Campo';
     cocPrimaryKey: Result := 'Primary Key';

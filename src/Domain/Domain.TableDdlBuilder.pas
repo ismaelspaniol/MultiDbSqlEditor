@@ -361,6 +361,8 @@ begin
     AKind := sokTriggers
   else if (Up = 'GENERATOR') or (Up = 'SEQUENCE') then
     AKind := sokGenerators
+  else if Up = 'EXCEPTION' then
+    AKind := sokExceptions
   else
     Result := False;
 end;

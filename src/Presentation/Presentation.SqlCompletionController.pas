@@ -5,7 +5,7 @@ unit Presentation.SqlCompletionController;
 interface
 
 uses
-  Classes, SysUtils, Types, Math, Controls, Menus, LCLType,
+  Classes, SysUtils, Types, Math, Graphics, Controls, Menus, LCLIntf, LCLType,
   SynEdit, SynCompletion,
   Domain.DatabaseTypes,
   Domain.ConnectionProfile,
@@ -27,6 +27,7 @@ type
     FCachedTables: TStringList;
     FCachedColumns: TStringList;
     FAllCompletionCandidates: TStringList;
+    FFilteredCandidateTypes: TStringList;
     FIsPopulatingCompletion: Boolean;
     FIncludeProceduralKeywords: Boolean;
     FDefaultTriggerTable: string;
@@ -39,6 +40,19 @@ type
     procedure LoadColumnsForTable(const ATableName: string; const ATarget: TStrings);
     procedure FilterCompletionList(const AFilter: string);
     procedure CompletionSearchPosition(var APosition: Integer);
+    function CompletionPaintItem(
+      const AKey: string;
+      ACanvas: TCanvas;
+      X, Y: Integer;
+      Selected: Boolean;
+      Index: Integer
+    ): Boolean;
+    function CompletionMeasureItem(
+      const AKey: string;
+      ACanvas: TCanvas;
+      Selected: Boolean;
+      Index: Integer
+    ): TPoint;
     procedure CompletionExecute(Sender: TObject);
     procedure CompletionKeyNextChar(Sender: TObject);
     procedure CompletionKeyPrevChar(Sender: TObject);
@@ -58,6 +72,37 @@ type
   end;
 
 implementation
+
+uses
+  Application.ManageDatabaseObjectsUseCase;
+
+function FormatCompletionCandidate(const AName, ATypeInfo: string): string;
+var
+  CleanType: string;
+begin
+  CleanType := Trim(ATypeInfo);
+  if CleanType <> '' then
+    Result := AName + #9 + CleanType
+  else
+    Result := AName;
+end;
+
+procedure SplitCompletionCandidate(const AEntry: string; out AName, ATypeInfo: string);
+var
+  TabPos: Integer;
+begin
+  TabPos := Pos(#9, AEntry);
+  if TabPos > 0 then
+  begin
+    AName := Copy(AEntry, 1, TabPos - 1);
+    ATypeInfo := Trim(Copy(AEntry, TabPos + 1, MaxInt));
+  end
+  else
+  begin
+    AName := AEntry;
+    ATypeInfo := '';
+  end;
+end;
 
 function UnquoteIdentifier(const AIdent: string): string;
 var
@@ -97,13 +142,19 @@ begin
   FCachedColumns.Duplicates := dupIgnore;
 
   FAllCompletionCandidates := TStringList.Create;
+  FFilteredCandidateTypes := TStringList.Create;
 
   FCompletion := TSynCompletion.Create(Self);
   FCompletion.Editor := FEditor;
   FCompletion.CaseSensitive := False;
+  FCompletion.Width := 420;
+  FCompletion.LinesInWindow := 10;
+  FCompletion.ShowSizeDrag := True;
   FCompletion.ShortCut := Menus.ShortCut(VK_SPACE, [ssCtrl]);
   FCompletion.OnExecute := @CompletionExecute;
   FCompletion.OnSearchPosition := @CompletionSearchPosition;
+  FCompletion.OnPaintItem := @CompletionPaintItem;
+  FCompletion.OnMeasureItem := @CompletionMeasureItem;
   FCompletion.OnKeyNextChar := @CompletionKeyNextChar;
   FCompletion.OnKeyPrevChar := @CompletionKeyPrevChar;
 end;
@@ -113,6 +164,7 @@ begin
   if FCompletion <> nil then
     FCompletion.Editor := nil;
   FreeAndNil(FCachedColumns);
+  FreeAndNil(FFilteredCandidateTypes);
   FreeAndNil(FAllCompletionCandidates);
   FreeAndNil(FCachedTables);
   inherited Destroy;
@@ -126,6 +178,8 @@ begin
     FCachedColumns.Clear;
   if FAllCompletionCandidates <> nil then
     FAllCompletionCandidates.Clear;
+  if FFilteredCandidateTypes <> nil then
+    FFilteredCandidateTypes.Clear;
 end;
 
 function TSqlCompletionController.CurrentProfile: TConnectionProfile;
@@ -502,11 +556,12 @@ var
   I, CacheIdx: Integer;
   CachedList, ColList: TStringList;
 
-  function LoadColumnsFromQuery(const AQuerySQL: string; const AOutList: TStrings): Boolean;
+  function LoadColumnsFromQuery(const AQuerySQL: string; const AOutList: TStrings; const ADecodeFirebirdType: Boolean): Boolean;
   var
     Res: TQueryResult;
-    J: Integer;
-    ColName: string;
+    J, FldType: Integer;
+    Row: TQueryRow;
+    ColName, ColType: string;
   begin
     Result := False;
     try
@@ -518,9 +573,29 @@ var
         begin
           for J := 0 to Res.RowCount - 1 do
           begin
-            ColName := Trim(Res.GetRow(J)[0].AsText);
+            Row := Res.GetRow(J);
+            ColName := Trim(Row[0].AsText);
             if ColName <> '' then
-              AOutList.Add(ColName);
+            begin
+              ColType := '';
+              if ADecodeFirebirdType and (Res.ColumnCount >= 7) then
+              begin
+                FldType := StrToIntDef(Trim(Row[1].AsText), 0);
+                if FldType > 0 then
+                  ColType := DecodeFirebirdFieldType(
+                    '',
+                    FldType,
+                    StrToIntDef(Trim(Row[2].AsText), 0),
+                    StrToIntDef(Trim(Row[3].AsText), 0),
+                    StrToIntDef(Trim(Row[4].AsText), 0),
+                    StrToIntDef(Trim(Row[5].AsText), 0),
+                    StrToIntDef(Trim(Row[6].AsText), 0)
+                  );
+              end
+              else if (not ADecodeFirebirdType) and (Res.ColumnCount >= 2) then
+                ColType := Trim(Row[1].AsText);
+              AOutList.Add(FormatCompletionCandidate(ColName, ColType));
+            end;
           end;
           Result := AOutList.Count > 0;
         end;
@@ -556,42 +631,67 @@ begin
   SafeTable := StringReplace(CacheKey, '''', '''''', [rfReplaceAll]);
   if Profile.DatabaseType = dtPostgreSQL then
     SQL := Format(
-      'SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND lower(table_name) = lower(''%s'') ORDER BY ordinal_position',
+      'SELECT a.attname, format_type(a.atttypid, a.atttypmod) ' +
+      'FROM pg_attribute a ' +
+      'JOIN pg_class c ON c.oid = a.attrelid ' +
+      'JOIN pg_namespace n ON n.oid = c.relnamespace ' +
+      'WHERE n.nspname = current_schema() AND lower(c.relname) = lower(''%s'') ' +
+      '  AND a.attnum > 0 AND NOT a.attisdropped ' +
+      'ORDER BY a.attnum',
       [SafeTable]
     )
   else if Profile.DatabaseType = dtMariaDB then
     SQL := Format(
-      'SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE() AND LOWER(table_name) = LOWER(''%s'') ORDER BY ordinal_position',
+      'SELECT column_name, column_type FROM information_schema.columns WHERE table_schema = DATABASE() AND LOWER(table_name) = LOWER(''%s'') ORDER BY ordinal_position',
       [SafeTable]
     )
   else
     SQL := Format(
-      'SELECT TRIM(RDB$FIELD_NAME) FROM RDB$RELATION_FIELDS WHERE UPPER(TRIM(RDB$RELATION_NAME)) = UPPER(''%s'') ORDER BY RDB$FIELD_POSITION',
+      'SELECT ' +
+      '  TRIM(rf.RDB$FIELD_NAME), ' +
+      '  COALESCE(f.RDB$FIELD_TYPE, 0), ' +
+      '  COALESCE(f.RDB$FIELD_SUB_TYPE, 0), ' +
+      '  COALESCE(f.RDB$FIELD_LENGTH, 0), ' +
+      '  COALESCE(f.RDB$FIELD_PRECISION, 0), ' +
+      '  COALESCE(f.RDB$FIELD_SCALE, 0), ' +
+      '  COALESCE(f.RDB$CHARACTER_LENGTH, 0) ' +
+      'FROM RDB$RELATION_FIELDS rf ' +
+      'LEFT JOIN RDB$FIELDS f ON f.RDB$FIELD_NAME = rf.RDB$FIELD_SOURCE ' +
+      'WHERE UPPER(TRIM(rf.RDB$RELATION_NAME)) = UPPER(''%s'') ' +
+      'ORDER BY rf.RDB$FIELD_POSITION',
       [SafeTable]
     );
 
   ColList := TStringList.Create;
   try
-    if not LoadColumnsFromQuery(SQL, ColList) then
+    if not LoadColumnsFromQuery(SQL, ColList, Profile.DatabaseType = dtFirebird) then
     begin
       if Profile.DatabaseType = dtFirebird then
       begin
         SQL := Format(
-          'SELECT TRIM(RDB$PARAMETER_NAME) ' +
-          'FROM RDB$PROCEDURE_PARAMETERS ' +
-          'WHERE UPPER(TRIM(RDB$PROCEDURE_NAME)) = UPPER(''%s'') ' +
-          '  AND RDB$PARAMETER_TYPE = 1 ' +
-          'ORDER BY RDB$PARAMETER_NUMBER',
+          'SELECT ' +
+          '  TRIM(pp.RDB$PARAMETER_NAME), ' +
+          '  COALESCE(f.RDB$FIELD_TYPE, 0), ' +
+          '  COALESCE(f.RDB$FIELD_SUB_TYPE, 0), ' +
+          '  COALESCE(f.RDB$FIELD_LENGTH, 0), ' +
+          '  COALESCE(f.RDB$FIELD_PRECISION, 0), ' +
+          '  COALESCE(f.RDB$FIELD_SCALE, 0), ' +
+          '  COALESCE(f.RDB$CHARACTER_LENGTH, 0) ' +
+          'FROM RDB$PROCEDURE_PARAMETERS pp ' +
+          'LEFT JOIN RDB$FIELDS f ON f.RDB$FIELD_NAME = pp.RDB$FIELD_SOURCE ' +
+          'WHERE UPPER(TRIM(pp.RDB$PROCEDURE_NAME)) = UPPER(''%s'') ' +
+          '  AND pp.RDB$PARAMETER_TYPE = 1 ' +
+          'ORDER BY pp.RDB$PARAMETER_NUMBER',
           [SafeTable]
         );
-        LoadColumnsFromQuery(SQL, ColList);
+        LoadColumnsFromQuery(SQL, ColList, True);
       end
       else if Profile.DatabaseType = dtPostgreSQL then
       begin
         SQL := Format(
-          'SELECT u.arg_name ' +
+          'SELECT u.arg_name, COALESCE(format_type(u.arg_type, NULL), '''') ' +
           'FROM ( ' +
-          '  SELECT p.proargnames, p.proargmodes ' +
+          '  SELECT p.proargnames, p.proargmodes, p.proallargtypes ' +
           '  FROM pg_proc p ' +
           '  JOIN pg_namespace n ON n.oid = p.pronamespace ' +
           '  WHERE n.nspname = current_schema() ' +
@@ -600,16 +700,20 @@ begin
           '  ORDER BY p.oid ' +
           '  LIMIT 1 ' +
           ') proc ' +
-          'CROSS JOIN LATERAL unnest(proc.proargnames, COALESCE(proc.proargmodes, ARRAY[]::char[])) WITH ORDINALITY AS u(arg_name, arg_mode, ord) ' +
+          'CROSS JOIN LATERAL unnest( ' +
+          '  proc.proargnames, ' +
+          '  COALESCE(proc.proargmodes, ARRAY[]::char[]), ' +
+          '  COALESCE(proc.proallargtypes, ARRAY[]::oid[]) ' +
+          ') WITH ORDINALITY AS u(arg_name, arg_mode, arg_type, ord) ' +
           'WHERE COALESCE(u.arg_name, '''') <> '''' ' +
           '  AND u.arg_mode IN (''o'', ''b'', ''t'') ' +
           'ORDER BY u.ord',
           [SafeTable]
         );
-        if not LoadColumnsFromQuery(SQL, ColList) then
+        if not LoadColumnsFromQuery(SQL, ColList, False) then
         begin
           SQL := Format(
-            'SELECT a.attname ' +
+            'SELECT a.attname, format_type(a.atttypid, a.atttypmod) ' +
             'FROM pg_proc p ' +
             'JOIN pg_namespace n ON n.oid = p.pronamespace ' +
             'JOIN pg_type t ON t.oid = p.prorettype ' +
@@ -622,7 +726,7 @@ begin
             'ORDER BY a.attnum',
             [SafeTable]
           );
-          LoadColumnsFromQuery(SQL, ColList);
+          LoadColumnsFromQuery(SQL, ColList, False);
         end;
       end;
     end;
@@ -642,9 +746,20 @@ end;
 
 procedure TSqlCompletionController.FilterCompletionList(const AFilter: string);
 var
-  CleanFilter, CandLower: string;
+  CleanFilter, CandName, CandType, CandLower: string;
   I, MatchPos: Integer;
   PrefixMatches, SubstringMatches: TStringList;
+
+  procedure AddFilteredEntry(const AEntry: string);
+  var
+    ItemName, ItemType: string;
+  begin
+    SplitCompletionCandidate(AEntry, ItemName, ItemType);
+    FCompletion.ItemList.Add(ItemName);
+    if FFilteredCandidateTypes <> nil then
+      FFilteredCandidateTypes.Add(ItemType);
+  end;
+
 begin
   if FCompletion = nil then
     Exit;
@@ -652,6 +767,8 @@ begin
   FCompletion.ItemList.BeginUpdate;
   try
     FCompletion.ItemList.Clear;
+    if FFilteredCandidateTypes <> nil then
+      FFilteredCandidateTypes.Clear;
     if FAllCompletionCandidates = nil then
       Exit;
 
@@ -659,7 +776,7 @@ begin
     if CleanFilter = '' then
     begin
       for I := 0 to FAllCompletionCandidates.Count - 1 do
-        FCompletion.ItemList.Add(FAllCompletionCandidates[I]);
+        AddFilteredEntry(FAllCompletionCandidates[I]);
       Exit;
     end;
 
@@ -668,7 +785,8 @@ begin
     try
       for I := 0 to FAllCompletionCandidates.Count - 1 do
       begin
-        CandLower := LowerCase(FAllCompletionCandidates[I]);
+        SplitCompletionCandidate(FAllCompletionCandidates[I], CandName, CandType);
+        CandLower := LowerCase(CandName);
         MatchPos := Pos(CleanFilter, CandLower);
         if MatchPos = 1 then
           PrefixMatches.Add(FAllCompletionCandidates[I])
@@ -677,9 +795,9 @@ begin
       end;
 
       for I := 0 to PrefixMatches.Count - 1 do
-        FCompletion.ItemList.Add(PrefixMatches[I]);
+        AddFilteredEntry(PrefixMatches[I]);
       for I := 0 to SubstringMatches.Count - 1 do
-        FCompletion.ItemList.Add(SubstringMatches[I]);
+        AddFilteredEntry(SubstringMatches[I]);
     finally
       SubstringMatches.Free;
       PrefixMatches.Free;
@@ -687,6 +805,87 @@ begin
   finally
     FCompletion.ItemList.EndUpdate;
   end;
+end;
+
+function TSqlCompletionController.CompletionPaintItem(
+  const AKey: string;
+  ACanvas: TCanvas;
+  X, Y: Integer;
+  Selected: Boolean;
+  Index: Integer
+): Boolean;
+var
+  OldBrushStyle: TBrushStyle;
+  OldFontColor: TColor;
+  OldFontStyle: TFontStyles;
+  TypeText: string;
+  NameW, TypeW, PaintRight, TypeX: Integer;
+begin
+  Result := True;
+  if ACanvas = nil then
+    Exit(False);
+
+  OldBrushStyle := ACanvas.Brush.Style;
+  OldFontColor := ACanvas.Font.Color;
+  OldFontStyle := ACanvas.Font.Style;
+  try
+    TypeText := '';
+    if (FFilteredCandidateTypes <> nil) and (Index >= 0) and (Index < FFilteredCandidateTypes.Count) then
+      TypeText := FFilteredCandidateTypes[Index];
+
+    ACanvas.Brush.Style := bsClear;
+    ACanvas.Font.Style := [];
+    if FCompletion.TheForm <> nil then
+    begin
+      if Selected then
+        ACanvas.Font.Color := FCompletion.TheForm.TextSelectedColor
+      else
+        ACanvas.Font.Color := FCompletion.TheForm.TextColor;
+    end;
+
+    ACanvas.TextOut(X + 4, Y, AKey);
+
+    if TypeText <> '' then
+    begin
+      NameW := ACanvas.TextWidth(AKey);
+      TypeW := ACanvas.TextWidth(TypeText);
+      if (FCompletion.TheForm <> nil) and (ACanvas = FCompletion.TheForm.Canvas) then
+      begin
+        PaintRight := FCompletion.TheForm.ClientWidth - GetSystemMetrics(SM_CXVSCROLL) - FCompletion.TheForm.DrawBorderWidth;
+        TypeX := Max(X + 4 + NameW + 14, PaintRight - TypeW - 6);
+      end
+      else
+        TypeX := X + 4 + NameW + 14;
+
+      if not Selected then
+        ACanvas.Font.Color := clGrayText;
+      ACanvas.TextOut(TypeX, Y, TypeText);
+    end;
+  finally
+    ACanvas.Brush.Style := OldBrushStyle;
+    ACanvas.Font.Color := OldFontColor;
+    ACanvas.Font.Style := OldFontStyle;
+  end;
+end;
+
+function TSqlCompletionController.CompletionMeasureItem(
+  const AKey: string;
+  ACanvas: TCanvas;
+  Selected: Boolean;
+  Index: Integer
+): TPoint;
+var
+  TypeText: string;
+begin
+  TypeText := '';
+  if (FFilteredCandidateTypes <> nil) and (Index >= 0) and (Index < FFilteredCandidateTypes.Count) then
+    TypeText := FFilteredCandidateTypes[Index];
+
+  Result.Y := FCompletion.FontHeight;
+  if TypeText <> '' then
+    Result.X := 4 + ACanvas.TextWidth(AKey) + 14 + ACanvas.TextWidth(TypeText) + 8
+  else
+    Result.X := 4 + ACanvas.TextWidth(AKey) + 8;
 end;
 
 procedure TSqlCompletionController.CompletionSearchPosition(var APosition: Integer);

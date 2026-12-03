@@ -47,6 +47,7 @@ type
     chkConstraints: TCheckBox;
     chkIndexes: TCheckBox;
     chkGenerators: TCheckBox;
+    chkExceptions: TCheckBox;
     chkViews: TCheckBox;
     chkProcedures: TCheckBox;
     chkTriggers: TCheckBox;
@@ -501,6 +502,7 @@ begin
         chkConstraints.Checked := Obj.Get('compareConstraints', chkConstraints.Checked);
         chkIndexes.Checked := Obj.Get('compareIndexes', chkIndexes.Checked);
         chkGenerators.Checked := Obj.Get('compareGenerators', chkGenerators.Checked);
+        chkExceptions.Checked := Obj.Get('compareExceptions', chkExceptions.Checked);
         chkViews.Checked := Obj.Get('compareViews', chkViews.Checked);
         chkProcedures.Checked := Obj.Get('compareProcedures', chkProcedures.Checked);
         chkTriggers.Checked := Obj.Get('compareTriggers', chkTriggers.Checked);
@@ -541,6 +543,7 @@ begin
     Obj.Add('compareConstraints', chkConstraints.Checked);
     Obj.Add('compareIndexes', chkIndexes.Checked);
     Obj.Add('compareGenerators', chkGenerators.Checked);
+    Obj.Add('compareExceptions', chkExceptions.Checked);
     Obj.Add('compareViews', chkViews.Checked);
     Obj.Add('compareProcedures', chkProcedures.Checked);
     Obj.Add('compareTriggers', chkTriggers.Checked);
@@ -563,6 +566,7 @@ begin
   Result.CompareConstraints := chkConstraints.Checked;
   Result.CompareIndexes := chkIndexes.Checked;
   Result.CompareGenerators := chkGenerators.Checked;
+  Result.CompareExceptions := chkExceptions.Checked;
   Result.CompareViews := chkViews.Checked;
   Result.CompareProcedures := chkProcedures.Checked;
   Result.CompareTriggers := chkTriggers.Checked;
