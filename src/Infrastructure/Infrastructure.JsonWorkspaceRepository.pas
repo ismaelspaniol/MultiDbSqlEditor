@@ -13,13 +13,32 @@ uses
   Domain.AppLogger;
 
 type
+  TWorkspaceTabKind = (
+    wtkSql,
+    wtkTable,
+    wtkObject,
+    wtkMonitor,
+    wtkComparer,
+    wtkScript
+  );
+
   TWorkspaceTabState = record
+    Kind: TWorkspaceTabKind;
     Title: string;
     ProfileId: string;
     SqlText: string;
     BatchSize: string;
     MemoryLimit: string;
     AutoCommit: Boolean;
+    ObjectKind: Integer;
+    ObjectName: string;
+    IsNewObject: Boolean;
+    IsDirty: Boolean;
+    SubTabIndex: Integer;
+    TargetProfileId: string;
+    CaretX: Integer;
+    CaretY: Integer;
+    TopLine: Integer;
   end;
 
   TWorkspaceState = class
@@ -30,12 +49,16 @@ type
     WindowMaximized: Boolean;
     LeftPanelWidth: Integer;
     LeftPanelVisible: Boolean;
+    HasTreeState: Boolean;
+    SelectedTreeNode: string;
+    ExpandedTreeNodes: array of string;
     Tabs: array of TWorkspaceTabState;
     constructor Create;
     procedure AddTab(const ATab: TWorkspaceTabState);
+    procedure AddExpandedTreeNode(const ANodeKey: string);
   end;
 
-  { Salva e restaura as abas SQL abertas em workspace.json }
+  { Salva e restaura abas abertas e estado da árvore em workspace.json }
   TJsonWorkspaceRepository = class
   private
     FFilePath: string;
@@ -45,7 +68,43 @@ type
     procedure Save(const AState: TWorkspaceState);
   end;
 
+function WorkspaceTabKindToStr(const AKind: TWorkspaceTabKind): string;
+function StrToWorkspaceTabKind(const AStr: string): TWorkspaceTabKind;
+
 implementation
+
+function WorkspaceTabKindToStr(const AKind: TWorkspaceTabKind): string;
+begin
+  case AKind of
+    wtkSql: Result := 'sql';
+    wtkTable: Result := 'table';
+    wtkObject: Result := 'object';
+    wtkMonitor: Result := 'monitor';
+    wtkComparer: Result := 'comparer';
+    wtkScript: Result := 'script';
+  else
+    Result := 'sql';
+  end;
+end;
+
+function StrToWorkspaceTabKind(const AStr: string): TWorkspaceTabKind;
+var
+  S: string;
+begin
+  S := LowerCase(Trim(AStr));
+  if S = 'table' then
+    Result := wtkTable
+  else if S = 'object' then
+    Result := wtkObject
+  else if S = 'monitor' then
+    Result := wtkMonitor
+  else if S = 'comparer' then
+    Result := wtkComparer
+  else if S = 'script' then
+    Result := wtkScript
+  else
+    Result := wtkSql;
+end;
 
 constructor TWorkspaceState.Create;
 begin
@@ -56,6 +115,9 @@ begin
   WindowMaximized := False;
   LeftPanelWidth := 0;
   LeftPanelVisible := True;
+  HasTreeState := False;
+  SelectedTreeNode := '';
+  SetLength(ExpandedTreeNodes, 0);
   SetLength(Tabs, 0);
 end;
 
@@ -66,6 +128,19 @@ begin
   Idx := Length(Tabs);
   SetLength(Tabs, Idx + 1);
   Tabs[Idx] := ATab;
+end;
+
+procedure TWorkspaceState.AddExpandedTreeNode(const ANodeKey: string);
+var
+  Idx: Integer;
+  CleanKey: string;
+begin
+  CleanKey := Trim(ANodeKey);
+  if CleanKey = '' then
+    Exit;
+  Idx := Length(ExpandedTreeNodes);
+  SetLength(ExpandedTreeNodes, Idx + 1);
+  ExpandedTreeNodes[Idx] := CleanKey;
 end;
 
 constructor TJsonWorkspaceRepository.Create(const AFilePath: string);
@@ -108,6 +183,15 @@ begin
         Result.WindowMaximized := Root.Get('windowMaximized', False);
         Result.LeftPanelWidth := Root.Get('leftPanelWidth', 0);
         Result.LeftPanelVisible := Root.Get('leftPanelVisible', True);
+        Result.HasTreeState := Root.Get('hasTreeState', False);
+        Result.SelectedTreeNode := Root.Get('selectedTreeNode', '');
+
+        Arr := Root.Get('expandedTreeNodes', TJSONArray(nil));
+        if Arr <> nil then
+        begin
+          for I := 0 to Arr.Count - 1 do
+            Result.AddExpandedTreeNode(Arr.Strings[I]);
+        end;
 
         Arr := Root.Get('tabs', TJSONArray(nil));
         if Arr <> nil then
@@ -117,12 +201,23 @@ begin
             if Arr.Items[I] is TJSONObject then
             begin
               TabObj := TJSONObject(Arr.Items[I]);
+              Tab := Default(TWorkspaceTabState);
+              Tab.Kind := StrToWorkspaceTabKind(TabObj.Get('kind', 'sql'));
               Tab.Title := TabObj.Get('title', '');
               Tab.ProfileId := TabObj.Get('profileId', '');
               Tab.SqlText := TabObj.Get('sql', '');
               Tab.BatchSize := TabObj.Get('batchSize', '100');
               Tab.MemoryLimit := TabObj.Get('memoryLimit', '128 MB');
               Tab.AutoCommit := TabObj.Get('autoCommit', False);
+              Tab.ObjectKind := TabObj.Get('objectKind', 0);
+              Tab.ObjectName := TabObj.Get('objectName', '');
+              Tab.IsNewObject := TabObj.Get('isNewObject', False);
+              Tab.IsDirty := TabObj.Get('isDirty', False);
+              Tab.SubTabIndex := TabObj.Get('subTabIndex', 0);
+              Tab.TargetProfileId := TabObj.Get('targetProfileId', '');
+              Tab.CaretX := TabObj.Get('caretX', 1);
+              Tab.CaretY := TabObj.Get('caretY', 1);
+              Tab.TopLine := TabObj.Get('topLine', 1);
               Result.AddTab(Tab);
             end;
           end;
@@ -162,16 +257,34 @@ begin
     Root.Add('windowMaximized', AState.WindowMaximized);
     Root.Add('leftPanelWidth', AState.LeftPanelWidth);
     Root.Add('leftPanelVisible', AState.LeftPanelVisible);
+    Root.Add('hasTreeState', AState.HasTreeState);
+    Root.Add('selectedTreeNode', AState.SelectedTreeNode);
+
+    Arr := TJSONArray.Create;
+    for I := 0 to High(AState.ExpandedTreeNodes) do
+      Arr.Add(AState.ExpandedTreeNodes[I]);
+    Root.Add('expandedTreeNodes', Arr);
+
     Arr := TJSONArray.Create;
     for I := 0 to High(AState.Tabs) do
     begin
       TabObj := TJSONObject.Create;
+      TabObj.Add('kind', WorkspaceTabKindToStr(AState.Tabs[I].Kind));
       TabObj.Add('title', AState.Tabs[I].Title);
       TabObj.Add('profileId', AState.Tabs[I].ProfileId);
       TabObj.Add('sql', AState.Tabs[I].SqlText);
       TabObj.Add('batchSize', AState.Tabs[I].BatchSize);
       TabObj.Add('memoryLimit', AState.Tabs[I].MemoryLimit);
       TabObj.Add('autoCommit', AState.Tabs[I].AutoCommit);
+      TabObj.Add('objectKind', AState.Tabs[I].ObjectKind);
+      TabObj.Add('objectName', AState.Tabs[I].ObjectName);
+      TabObj.Add('isNewObject', AState.Tabs[I].IsNewObject);
+      TabObj.Add('isDirty', AState.Tabs[I].IsDirty);
+      TabObj.Add('subTabIndex', AState.Tabs[I].SubTabIndex);
+      TabObj.Add('targetProfileId', AState.Tabs[I].TargetProfileId);
+      TabObj.Add('caretX', AState.Tabs[I].CaretX);
+      TabObj.Add('caretY', AState.Tabs[I].CaretY);
+      TabObj.Add('topLine', AState.Tabs[I].TopLine);
       Arr.Add(TabObj);
     end;
     Root.Add('tabs', Arr);

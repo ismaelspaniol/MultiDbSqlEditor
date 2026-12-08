@@ -9,8 +9,10 @@ uses
   SysUtils,
   Math,
   Controls,
+  Forms,
   StdCtrls,
   LCLType,
+  LazUTF8,
   Domain.DatabaseTypes,
   Domain.ConnectionProfile;
 
@@ -31,6 +33,7 @@ type
     FOnBeforeShowSuggest: TNotifyEvent;
     FOnIsBusy: TConnComboBusyCheck;
     procedure EnsureSuggestBox;
+    procedure RestoreComboAutoSelectAsync(Data: PtrInt);
     function CheckBusy: Boolean;
     procedure UpdateSuggestList(const AFilter: string);
     procedure ApplyProfile(const AProfile: TConnectionProfile);
@@ -47,6 +50,7 @@ type
       const ACombo: TComboBox;
       const APopupParent: TWinControl
     );
+    destructor Destroy; override;
     procedure BeginUpdate;
     procedure EndUpdate;
     procedure HideSuggest(const ARestoreText: Boolean = False);
@@ -88,6 +92,13 @@ begin
     FCombo.OnKeyDown := @HandleComboKeyDown;
     FCombo.OnExit := @HandleComboExit;
   end;
+end;
+
+destructor TConnectionComboSearchController.Destroy;
+begin
+  if Forms.Application <> nil then
+    Forms.Application.RemoveAsyncCalls(Self);
+  inherited Destroy;
 end;
 
 procedure TConnectionComboSearchController.BeginUpdate;
@@ -187,15 +198,20 @@ begin
     CurText := FCombo.Text;
     CurSel := FCombo.SelStart;
     FIsUpdating := True;
+    FCombo.AutoSelect := False;
     try
       FCombo.DroppedDown := False;
       if FCombo.Text <> CurText then
         FCombo.Text := CurText;
+      if CurSel < 0 then
+        CurSel := UTF8Length(FCombo.Text);
       FCombo.SelStart := CurSel;
       FCombo.SelLength := 0;
     finally
       FIsUpdating := False;
     end;
+    if Forms.Application <> nil then
+      Forms.Application.QueueAsyncCall(@RestoreComboAutoSelectAsync, 0);
   end;
 
   Q := LowerCase(Trim(AFilter));
@@ -354,8 +370,24 @@ begin
   end;
 end;
 
+procedure TConnectionComboSearchController.RestoreComboAutoSelectAsync(Data: PtrInt);
+begin
+  if (FCombo = nil) or (csDestroying in ComponentState) or
+     (csDestroying in FCombo.ComponentState) then
+    Exit;
+  FCombo.AutoSelect := True;
+  if FCombo.Focused and (FCombo.SelLength > 0) and
+     (FLbSuggest <> nil) and FLbSuggest.Visible then
+  begin
+    FCombo.SelStart := UTF8Length(FCombo.Text);
+    FCombo.SelLength := 0;
+  end;
+end;
+
 procedure TConnectionComboSearchController.HandleComboExit(Sender: TObject);
 begin
+  if FCombo <> nil then
+    FCombo.AutoSelect := True;
   if (FLbSuggest <> nil) and FLbSuggest.Visible and FLbSuggest.Focused then
     Exit;
   HideSuggest(True);

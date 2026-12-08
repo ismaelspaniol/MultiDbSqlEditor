@@ -46,6 +46,8 @@ uses
   Presentation.ScriptExecutorFrame,
   Presentation.SqlBeautifierHelper,
   Presentation.SqlEditorSearchBar,
+  Presentation.SqlSelectionHighlight,
+  Presentation.ExplorerTreeIcons,
   Presentation.DdlPreviewDialog,
   Presentation.DatabaseToolsForm,
   Presentation.DataImportForm;
@@ -224,6 +226,9 @@ type
     procedure FormShortCut(var Msg: TLMKey; var Handled: Boolean);
     procedure tvConnectionsCustomDrawItem(Sender: TCustomTreeView; Node: TTreeNode;
       State: TCustomDrawState; var DefaultDraw: Boolean);
+    procedure tvConnectionsAdvancedCustomDrawItem(Sender: TCustomTreeView; Node: TTreeNode;
+      State: TCustomDrawState; Stage: TCustomDrawStage; var PaintImages, DefaultDraw: Boolean);
+    procedure tvConnectionsGetImageIndex(Sender: TObject; Node: TTreeNode);
   private
     FFactory: IDatabaseProviderFactory;
     FRepository: IConnectionRepository;
@@ -243,6 +248,7 @@ type
     FDatabaseProfiles: TConnectionProfileList;
     FQueryHistory: IQueryHistoryService;
     FNodeDataList: TExplorerNodeDataList;
+    FExplorerImages: TImageList;
     FTabCounter: Integer;
     FNextSortAsc: Boolean;
     FLastLeftPanelWidth: Integer;
@@ -291,6 +297,10 @@ type
     procedure RefreshOpenTabsConnections;
     procedure RestoreWorkspace;
     procedure SaveWorkspace;
+    function ResolveProfileById(const AProfileId: string): TConnectionProfile;
+    function BuildExplorerNodeKey(const ANode: TTreeNode): string;
+    function FindExplorerNodeByKey(const AKey: string): TTreeNode;
+    procedure RestoreTreeState(const AState: TWorkspaceState);
     procedure UpdateConnectionButtonsState;
     procedure PersistCurrentTreeOrder;
     procedure MoveSelectedConnection(const ADelta: Integer);
@@ -312,6 +322,7 @@ type
     function FindScriptExecutorFrame(const ATab: TTabSheet): TScriptExecutorFrame;
     function FindMonitorFrame(const ATab: TTabSheet): TDatabaseMonitorFrame;
     function FindTableEditorFrame(const ATab: TTabSheet): TTableEditorFrame;
+    function FindObjectEditorFrame(const ATab: TTabSheet): TObjectEditorFrame;
     function GetProfileSessionSummary(const AProfileId: string): TProfileSessionSummary;
     function DisconnectProfileSessions(const AProfileId: string): Integer;
     function CountExecutingTabs: Integer;
@@ -515,6 +526,7 @@ begin
 
   OnShortCut := @FormShortCut;
   InstallGlobalSqlEditorSearchHook;
+  InstallGlobalSqlSelectionHighlightHook;
   ApplyVisualTheme;
   StatusBar1.SimpleText := 'Pronto (F9 executa | Ctrl+F buscar | Alt+F formata SQL | Ctrl+F12 Script Executive | Ctrl+Espaço autocompleta)';
   Forms.Application.QueueAsyncCall(@RunStartupUpdateCheckAsync, 0);
@@ -633,6 +645,7 @@ begin
     FUpdateWorker := nil;
   end;
   UninstallGlobalSqlEditorSearchHook;
+  UninstallGlobalSqlSelectionHighlightHook;
   Forms.Application.RemoveAsyncCalls(Self);
   SaveWorkspace;
   FreeAndNil(FNodeDataList);
@@ -713,7 +726,7 @@ begin
     begin
       Data := TExplorerNodeData(Node.Data);
       if Data.Kind = enkFolder then
-        Node.Text := Format('[Pasta] %s (%d)', [Data.FolderName, Node.Count]);
+        Node.Text := Format('%s (%d)', [Data.FolderName, Node.Count]);
     end;
     Node := Node.GetNextSibling;
   end;
@@ -748,7 +761,7 @@ var
     end;
     Result := tvConnections.Items.AddObject(
       nil,
-      Format('[Pasta] %s (0)', [AName]),
+      Format('%s (0)', [AName]),
       CreateNodeData(enkFolder, nil, sokTables, '', dtFirebird, AName)
     );
   end;
@@ -850,7 +863,7 @@ var
     begin
       ANode.Visible := True;
       if Data.Kind = enkFolder then
-        ANode.Text := Format('[Pasta] %s (%d)', [Data.FolderName, ANode.Count])
+        ANode.Text := Format('%s (%d)', [Data.FolderName, ANode.Count])
       else if (Data.Kind = enkCategory) and Data.Loaded then
         ANode.Text := Format('%s (%d)', [SchemaObjectKindToStr(Data.Category), Data.TotalCount]);
       Child := ANode.GetFirstChild;
@@ -1244,6 +1257,20 @@ begin
   begin
     if ATab.Controls[J] is TTableEditorFrame then
       Exit(TTableEditorFrame(ATab.Controls[J]));
+  end;
+end;
+
+function TMainForm.FindObjectEditorFrame(const ATab: TTabSheet): TObjectEditorFrame;
+var
+  J: Integer;
+begin
+  Result := nil;
+  if ATab = nil then
+    Exit;
+  for J := 0 to ATab.ControlCount - 1 do
+  begin
+    if ATab.Controls[J] is TObjectEditorFrame then
+      Exit(TObjectEditorFrame(ATab.Controls[J]));
   end;
 end;
 
@@ -1725,11 +1752,196 @@ begin
   TDatabaseMaintenanceForm.Execute(FConnections, TargetId, AInitialTab, FFbMaintenanceFactory);
 end;
 
+function TMainForm.ResolveProfileById(const AProfileId: string): TConnectionProfile;
+var
+  CleanId, BaseId, DbName: string;
+  SepPos: Integer;
+  Item, BaseProfile, DbProfile: TConnectionProfile;
+begin
+  Result := nil;
+  CleanId := Trim(AProfileId);
+  if CleanId = '' then
+    Exit;
+
+  if FConnections <> nil then
+  begin
+    for Item in FConnections do
+    begin
+      if SameText(Item.Id, CleanId) then
+        Exit(Item);
+    end;
+  end;
+
+  if FDatabaseProfiles <> nil then
+  begin
+    for Item in FDatabaseProfiles do
+    begin
+      if SameText(Item.Id, CleanId) then
+        Exit(Item);
+    end;
+  end;
+
+  SepPos := Pos('::', CleanId);
+  if SepPos > 0 then
+  begin
+    BaseId := Copy(CleanId, 1, SepPos - 1);
+    DbName := Copy(CleanId, SepPos + 2, MaxInt);
+    BaseProfile := ResolveProfileById(BaseId);
+    if (BaseProfile <> nil) and (Trim(DbName) <> '') then
+    begin
+      DbProfile := BaseProfile.Clone;
+      DbProfile.Database := DbName;
+      DbProfile.Name := Format('%s (%s)', [BaseProfile.Name, DbName]);
+      DbProfile.Id := CleanId;
+      if FDatabaseProfiles <> nil then
+        FDatabaseProfiles.Add(DbProfile);
+      Result := DbProfile;
+    end;
+  end;
+end;
+
+function TMainForm.BuildExplorerNodeKey(const ANode: TTreeNode): string;
+var
+  Data: TExplorerNodeData;
+begin
+  Result := '';
+  if (ANode = nil) or (ANode.Data = nil) then
+    Exit;
+  Data := TExplorerNodeData(ANode.Data);
+  case Data.Kind of
+    enkFolder:
+      Result := 'folder:' + Data.FolderName;
+    enkConnection:
+      if Data.Profile <> nil then
+        Result := 'conn:' + Data.Profile.Id;
+    enkDatabase:
+      if Data.Profile <> nil then
+        Result := 'db:' + Data.Profile.Id;
+    enkCategory:
+      if Data.Profile <> nil then
+        Result := Format('cat:%s:%d', [Data.Profile.Id, Ord(Data.Category)]);
+    enkObject:
+      if Data.Profile <> nil then
+        Result := Format('obj:%s:%d:%s', [Data.Profile.Id, Ord(Data.Category), Data.ObjectName]);
+  end;
+end;
+
+function TMainForm.FindExplorerNodeByKey(const AKey: string): TTreeNode;
+var
+  Node: TTreeNode;
+  CleanKey: string;
+begin
+  Result := nil;
+  CleanKey := Trim(AKey);
+  if (CleanKey = '') or (tvConnections = nil) then
+    Exit;
+  Node := tvConnections.Items.GetFirstNode;
+  while Node <> nil do
+  begin
+    if SameText(BuildExplorerNodeKey(Node), CleanKey) then
+      Exit(Node);
+    Node := Node.GetNext;
+  end;
+end;
+
+procedure TMainForm.RestoreTreeState(const AState: TWorkspaceState);
+var
+  ExpandedSet: TStringList;
+  I: Integer;
+  Node, TargetNode: TTreeNode;
+  Data: TExplorerNodeData;
+  NodesToExpand: array of TTreeNode;
+  TargetKind: TExplorerNodeKind;
+  KindPass: Integer;
+begin
+  if (AState = nil) or (not AState.HasTreeState) or (tvConnections = nil) then
+    Exit;
+
+  ExpandedSet := TStringList.Create;
+  ExpandedSet.CaseSensitive := False;
+  ExpandedSet.Sorted := True;
+  ExpandedSet.Duplicates := dupIgnore;
+  try
+    for I := 0 to High(AState.ExpandedTreeNodes) do
+      ExpandedSet.Add(AState.ExpandedTreeNodes[I]);
+
+    { 1. Pastas: respeita exatamente o estado salvo (expandida ou recolhida) }
+    Node := tvConnections.Items.GetFirstNode;
+    while Node <> nil do
+    begin
+      if (Node.Data <> nil) and (TExplorerNodeData(Node.Data).Kind = enkFolder) then
+      begin
+        if ExpandedSet.IndexOf(BuildExplorerNodeKey(Node)) >= 0 then
+          Node.Expand(False)
+        else
+          Node.Collapse(False);
+      end;
+      Node := Node.GetNextSibling;
+    end;
+
+    { 2. Conexões -> Bancos (PG) -> Categorias em ordem hierárquica }
+    for KindPass := 0 to 2 do
+    begin
+      case KindPass of
+        0: TargetKind := enkConnection;
+        1: TargetKind := enkDatabase;
+      else
+        TargetKind := enkCategory;
+      end;
+
+      SetLength(NodesToExpand, 0);
+      Node := tvConnections.Items.GetFirstNode;
+      while Node <> nil do
+      begin
+        if Node.Data <> nil then
+        begin
+          Data := TExplorerNodeData(Node.Data);
+          if (Data.Kind = TargetKind) and
+             (ExpandedSet.IndexOf(BuildExplorerNodeKey(Node)) >= 0) then
+          begin
+            I := Length(NodesToExpand);
+            SetLength(NodesToExpand, I + 1);
+            NodesToExpand[I] := Node;
+          end;
+        end;
+        Node := Node.GetNext;
+      end;
+
+      for I := 0 to High(NodesToExpand) do
+      begin
+        try
+          NodesToExpand[I].Expand(False);
+        except
+        end;
+      end;
+    end;
+
+    if Trim(AState.SelectedTreeNode) <> '' then
+    begin
+      TargetNode := FindExplorerNodeByKey(AState.SelectedTreeNode);
+      if TargetNode <> nil then
+      begin
+        tvConnections.Selected := TargetNode;
+        TargetNode.MakeVisible;
+      end;
+    end;
+  finally
+    ExpandedSet.Free;
+  end;
+end;
+
 procedure TMainForm.RestoreWorkspace;
 var
   State: TWorkspaceState;
   I, MaxW, MaxH: Integer;
+  TabItem: TWorkspaceTabState;
   Frame: TSqlEditorFrame;
+  ObjFrame: TObjectEditorFrame;
+  TableFrame: TTableEditorFrame;
+  CompFrame: TDatabaseComparerFrame;
+  ScriptFrame: TScriptExecutorFrame;
+  Prof, OverrideProf: TConnectionProfile;
+  TargetTab: TTabSheet;
 begin
   State := FWorkspaceRepo.Load;
   try
@@ -1756,6 +1968,8 @@ begin
     end;
     SetSidebarVisible(State.LeftPanelVisible);
 
+    RestoreTreeState(State);
+
     if Length(State.Tabs) = 0 then
     begin
       OpenNewEditorTab;
@@ -1764,14 +1978,107 @@ begin
 
     for I := 0 to High(State.Tabs) do
     begin
-      Frame := OpenNewEditorTab(State.Tabs[I].ProfileId, State.Tabs[I].Title);
-      Frame.SetSqlText(State.Tabs[I].SqlText);
-      Frame.SetBatchSizeText(State.Tabs[I].BatchSize);
-      Frame.SetMemoryLimitText(State.Tabs[I].MemoryLimit);
-      Frame.SetAutoCommit(State.Tabs[I].AutoCommit);
+      TabItem := State.Tabs[I];
+      case TabItem.Kind of
+        wtkSql:
+          begin
+            OverrideProf := nil;
+            if Pos('::', TabItem.ProfileId) > 0 then
+              OverrideProf := ResolveProfileById(TabItem.ProfileId);
+            Frame := OpenNewEditorTab(TabItem.ProfileId, TabItem.Title, OverrideProf);
+            Frame.SetSqlText(TabItem.SqlText);
+            Frame.SetBatchSizeText(TabItem.BatchSize);
+            Frame.SetMemoryLimitText(TabItem.MemoryLimit);
+            Frame.SetAutoCommit(TabItem.AutoCommit);
+            if (TabItem.CaretY >= 1) and (TabItem.CaretX >= 1) then
+              Frame.SynEdit1.CaretXY := Point(TabItem.CaretX, TabItem.CaretY);
+            if TabItem.TopLine >= 1 then
+              Frame.SynEdit1.TopLine := TabItem.TopLine;
+          end;
+        wtkTable:
+          begin
+            Prof := ResolveProfileById(TabItem.ProfileId);
+            if (Prof <> nil) and (Trim(TabItem.ObjectName) <> '') then
+            begin
+              OpenTableEditorTab(Prof, TabItem.ObjectName);
+              if pgEditors.PageCount > 0 then
+              begin
+                TargetTab := pgEditors.Pages[pgEditors.PageCount - 1];
+                TableFrame := FindTableEditorFrame(TargetTab);
+                if (TableFrame <> nil) and (TabItem.SubTabIndex >= 0) and
+                   (TabItem.SubTabIndex < TableFrame.pgTable.PageCount) then
+                  TableFrame.pgTable.ActivePageIndex := TabItem.SubTabIndex;
+              end;
+            end;
+          end;
+        wtkObject:
+          begin
+            Prof := ResolveProfileById(TabItem.ProfileId);
+            if (Prof <> nil) and
+               (TabItem.ObjectKind >= Ord(Low(TSchemaObjectKind))) and
+               (TabItem.ObjectKind <= Ord(High(TSchemaObjectKind))) then
+            begin
+              OpenObjectEditorTab(
+                Prof,
+                TSchemaObjectKind(TabItem.ObjectKind),
+                TabItem.ObjectName,
+                TabItem.IsNewObject
+              );
+              if pgEditors.PageCount > 0 then
+              begin
+                TargetTab := pgEditors.Pages[pgEditors.PageCount - 1];
+                ObjFrame := FindObjectEditorFrame(TargetTab);
+                if ObjFrame <> nil then
+                begin
+                  if (TabItem.IsDirty or TabItem.IsNewObject) and (TabItem.SqlText <> '') then
+                    ObjFrame.RestoreUnsavedContent(TabItem.SqlText);
+                  if (TabItem.CaretY >= 1) and (TabItem.CaretX >= 1) then
+                    ObjFrame.SynEdit1.CaretXY := Point(TabItem.CaretX, TabItem.CaretY);
+                  if TabItem.TopLine >= 1 then
+                    ObjFrame.SynEdit1.TopLine := TabItem.TopLine;
+                end;
+              end;
+            end;
+          end;
+        wtkMonitor:
+          begin
+            OpenMonitorTab(TabItem.ProfileId);
+          end;
+        wtkComparer:
+          begin
+            OpenComparerTab(TabItem.ProfileId);
+            if pgEditors.PageCount > 0 then
+            begin
+              TargetTab := pgEditors.Pages[pgEditors.PageCount - 1];
+              CompFrame := FindComparerFrame(TargetTab);
+              if CompFrame <> nil then
+                CompFrame.SelectProfilesById(TabItem.ProfileId, TabItem.TargetProfileId);
+            end;
+          end;
+        wtkScript:
+          begin
+            OpenScriptExecutorTab(TabItem.ProfileId, TabItem.SqlText);
+            if pgEditors.PageCount > 0 then
+            begin
+              TargetTab := pgEditors.Pages[pgEditors.PageCount - 1];
+              if Trim(TabItem.Title) <> '' then
+                SetTabSheetTitle(TargetTab, TabItem.Title);
+              ScriptFrame := FindScriptExecutorFrame(TargetTab);
+              if ScriptFrame <> nil then
+              begin
+                if (TabItem.CaretY >= 1) and (TabItem.CaretX >= 1) then
+                  ScriptFrame.SynEdit1.CaretXY := Point(TabItem.CaretX, TabItem.CaretY);
+                if TabItem.TopLine >= 1 then
+                  ScriptFrame.SynEdit1.TopLine := TabItem.TopLine;
+              end;
+            end;
+          end;
+      end;
     end;
 
-    if (State.ActiveTabIndex >= 0) and (State.ActiveTabIndex < pgEditors.PageCount) then
+    if pgEditors.PageCount = 0 then
+      OpenNewEditorTab
+    else if (State.ActiveTabIndex >= 0) and (State.ActiveTabIndex < pgEditors.PageCount) then
       pgEditors.ActivePageIndex := State.ActiveTabIndex;
   finally
     State.Free;
@@ -1784,8 +2091,14 @@ var
   I, J: Integer;
   Tab: TTabSheet;
   Frame: TSqlEditorFrame;
+  TableFrame: TTableEditorFrame;
+  ObjFrame: TObjectEditorFrame;
+  MonFrame: TDatabaseMonitorFrame;
+  CompFrame: TDatabaseComparerFrame;
+  ScriptFrame: TScriptExecutorFrame;
   Item: TWorkspaceTabState;
   TabTitle: string;
+  Node: TTreeNode;
 begin
   if FWorkspaceRepo = nil then
     Exit;
@@ -1816,23 +2129,103 @@ begin
     else
       State.LeftPanelWidth := FLastLeftPanelWidth;
 
+    if tvConnections <> nil then
+    begin
+      State.HasTreeState := True;
+      Node := tvConnections.Items.GetFirstNode;
+      while Node <> nil do
+      begin
+        if Node.Expanded then
+          State.AddExpandedTreeNode(BuildExplorerNodeKey(Node));
+        Node := Node.GetNext;
+      end;
+      if tvConnections.Selected <> nil then
+        State.SelectedTreeNode := BuildExplorerNodeKey(tvConnections.Selected);
+    end;
+
     for I := 0 to pgEditors.PageCount - 1 do
     begin
       Tab := pgEditors.Pages[I];
       for J := 0 to Tab.ControlCount - 1 do
       begin
+        Item := Default(TWorkspaceTabState);
         if Tab.Controls[J] is TSqlEditorFrame then
         begin
           Frame := TSqlEditorFrame(Tab.Controls[J]);
           TabTitle := Trim(Frame.BaseTabCaption);
           if TabTitle = '' then
             TabTitle := StripEditorTabCloseSuffix(Tab.Caption);
+          Item.Kind := wtkSql;
           Item.Title := TabTitle;
           Item.ProfileId := Frame.ActiveProfileId;
           Item.SqlText := Frame.SqlText;
           Item.BatchSize := Frame.BatchSizeText;
           Item.MemoryLimit := Frame.MemoryLimitText;
           Item.AutoCommit := Frame.AutoCommit;
+          Item.CaretX := Frame.SynEdit1.CaretX;
+          Item.CaretY := Frame.SynEdit1.CaretY;
+          Item.TopLine := Frame.SynEdit1.TopLine;
+          State.AddTab(Item);
+          Break;
+        end
+        else if Tab.Controls[J] is TTableEditorFrame then
+        begin
+          TableFrame := TTableEditorFrame(Tab.Controls[J]);
+          Item.Kind := wtkTable;
+          Item.Title := StripEditorTabCloseSuffix(Tab.Caption);
+          Item.ProfileId := TableFrame.ProfileId;
+          Item.ObjectName := TableFrame.TableName;
+          Item.SubTabIndex := TableFrame.pgTable.ActivePageIndex;
+          State.AddTab(Item);
+          Break;
+        end
+        else if Tab.Controls[J] is TObjectEditorFrame then
+        begin
+          ObjFrame := TObjectEditorFrame(Tab.Controls[J]);
+          Item.Kind := wtkObject;
+          Item.Title := StripEditorTabCloseSuffix(Tab.Caption);
+          Item.ProfileId := ObjFrame.ProfileId;
+          Item.ObjectKind := Ord(ObjFrame.ObjectKind);
+          Item.ObjectName := ObjFrame.ObjectName;
+          Item.IsNewObject := ObjFrame.IsNewObject;
+          Item.IsDirty := ObjFrame.IsDirty;
+          if ObjFrame.IsDirty or ObjFrame.IsNewObject then
+            Item.SqlText := ObjFrame.SynEdit1.Lines.Text;
+          Item.CaretX := ObjFrame.SynEdit1.CaretX;
+          Item.CaretY := ObjFrame.SynEdit1.CaretY;
+          Item.TopLine := ObjFrame.SynEdit1.TopLine;
+          State.AddTab(Item);
+          Break;
+        end
+        else if Tab.Controls[J] is TDatabaseMonitorFrame then
+        begin
+          MonFrame := TDatabaseMonitorFrame(Tab.Controls[J]);
+          Item.Kind := wtkMonitor;
+          Item.Title := StripEditorTabCloseSuffix(Tab.Caption);
+          Item.ProfileId := MonFrame.ActiveProfileId;
+          State.AddTab(Item);
+          Break;
+        end
+        else if Tab.Controls[J] is TDatabaseComparerFrame then
+        begin
+          CompFrame := TDatabaseComparerFrame(Tab.Controls[J]);
+          Item.Kind := wtkComparer;
+          Item.Title := StripEditorTabCloseSuffix(Tab.Caption);
+          Item.ProfileId := CompFrame.SourceProfileId;
+          Item.TargetProfileId := CompFrame.TargetProfileId;
+          State.AddTab(Item);
+          Break;
+        end
+        else if Tab.Controls[J] is TScriptExecutorFrame then
+        begin
+          ScriptFrame := TScriptExecutorFrame(Tab.Controls[J]);
+          Item.Kind := wtkScript;
+          Item.Title := StripEditorTabCloseSuffix(Tab.Caption);
+          Item.ProfileId := ScriptFrame.ActiveProfileId;
+          Item.SqlText := ScriptFrame.SynEdit1.Lines.Text;
+          Item.CaretX := ScriptFrame.SynEdit1.CaretX;
+          Item.CaretY := ScriptFrame.SynEdit1.CaretY;
+          Item.TopLine := ScriptFrame.SynEdit1.TopLine;
           State.AddTab(Item);
           Break;
         end;
@@ -3567,8 +3960,17 @@ begin
   pnlConnActions.Color := $00F4F6F9;
   pnlConnOrder.Color := $00F4F6F9;
   pnlTreeFilter.Color := $00F7F9FC;
-  tvConnections.BackgroundColor := $00FAFBFD;
+  tvConnections.BackgroundColor := clWindow;
+  tvConnections.ShowLines := True;
+  tvConnections.ShowButtons := True;
+  tvConnections.Options := tvConnections.Options + [tvoThemedDraw];
+  if FExplorerImages = nil then
+    FExplorerImages := CreateExplorerTreeImageList(Self);
+  tvConnections.Images := FExplorerImages;
+  tvConnections.OnGetImageIndex := @tvConnectionsGetImageIndex;
+  tvConnections.OnGetSelectedIndex := @tvConnectionsGetImageIndex;
   tvConnections.OnCustomDrawItem := @tvConnectionsCustomDrawItem;
+  tvConnections.OnAdvancedCustomDrawItem := @tvConnectionsAdvancedCustomDrawItem;
 
   if pnlBrandHeader = nil then
   begin
@@ -3619,6 +4021,32 @@ begin
   end;
 end;
 
+procedure TMainForm.tvConnectionsGetImageIndex(Sender: TObject; Node: TTreeNode);
+var
+  Data: TExplorerNodeData;
+begin
+  if (Node = nil) or (Node.Data = nil) then
+    Exit;
+  Data := TExplorerNodeData(Node.Data);
+  case Data.Kind of
+    enkFolder:
+      if Node.Expanded then
+        Node.ImageIndex := IMG_FOLDER_OPEN
+      else
+        Node.ImageIndex := IMG_FOLDER_CLOSED;
+    enkConnection, enkDatabase:
+      if Data.Loaded then
+        Node.ImageIndex := IMG_DB_ACTIVE
+      else
+        Node.ImageIndex := IMG_DB_IDLE;
+    enkCategory, enkObject:
+      Node.ImageIndex := ExplorerCategoryImageIndex(Data.Category);
+  else
+    Node.ImageIndex := -1;
+  end;
+  Node.SelectedIndex := Node.ImageIndex;
+end;
+
 procedure TMainForm.tvConnectionsCustomDrawItem(
   Sender: TCustomTreeView;
   Node: TTreeNode;
@@ -3645,14 +4073,78 @@ begin
   else if Data.Kind = enkFolder then
   begin
     Sender.Canvas.Font.Style := [fsBold];
-    Sender.Canvas.Font.Color := $00266B9E;
+    Sender.Canvas.Font.Color := clWindowText;
+  end
+  else if Data.Kind = enkCategory then
+  begin
+    Sender.Canvas.Font.Style := [fsBold];
+    Sender.Canvas.Font.Color := clWindowText;
   end
   else if Data.Kind in [enkConnection, enkDatabase] then
   begin
     Sender.Canvas.Font.Style := [fsBold];
     if (Data.Profile <> nil) and (Data.Profile.EnvironmentTextColor <> 0) then
-      Sender.Canvas.Font.Color := TColor(Data.Profile.EnvironmentTextColor);
+      Sender.Canvas.Font.Color := TColor(Data.Profile.EnvironmentTextColor)
+    else
+      Sender.Canvas.Font.Color := clWindowText;
   end;
+end;
+
+procedure TMainForm.tvConnectionsAdvancedCustomDrawItem(
+  Sender: TCustomTreeView;
+  Node: TTreeNode;
+  State: TCustomDrawState;
+  Stage: TCustomDrawStage;
+  var PaintImages, DefaultDraw: Boolean
+);
+var
+  Data: TExplorerNodeData;
+  FullText, MainPart, SuffixPart: string;
+  SplitPos, TextY: Integer;
+  R: TRect;
+  MainColor, SuffixColor: TColor;
+begin
+  if (Stage <> cdPostPaint) or (Node = nil) or (Node.Data = nil) or (cdsSelected in State) then
+    Exit;
+
+  Data := TExplorerNodeData(Node.Data);
+  if not (Data.Kind in [enkFolder, enkCategory, enkConnection, enkDatabase]) then
+    Exit;
+
+  FullText := Node.Text;
+  SplitPos := Pos(' (', FullText);
+  if SplitPos <= 0 then
+    SplitPos := Pos(' [', FullText);
+  if SplitPos <= 1 then
+    Exit;
+
+  MainPart := Copy(FullText, 1, SplitPos - 1);
+  SuffixPart := Copy(FullText, SplitPos, MaxInt);
+
+  MainColor := clWindowText;
+  if (Data.Kind in [enkConnection, enkDatabase]) and
+     (Data.Profile <> nil) and (Data.Profile.EnvironmentTextColor <> 0) then
+    MainColor := TColor(Data.Profile.EnvironmentTextColor);
+
+  if (Length(SuffixPart) >= 2) and (SuffixPart[2] = '(') then
+    SuffixColor := $00CC4400
+  else
+    SuffixColor := $008C6E52;
+
+  R := Node.DisplayRect(True);
+  Sender.Canvas.Brush.Style := bsSolid;
+  Sender.Canvas.Brush.Color := TTreeView(Sender).BackgroundColor;
+  Sender.Canvas.FillRect(R);
+
+  TextY := R.Top + (R.Bottom - R.Top - Sender.Canvas.TextHeight(MainPart)) div 2;
+  Sender.Canvas.Brush.Style := bsClear;
+  Sender.Canvas.Font.Style := [fsBold];
+  Sender.Canvas.Font.Color := MainColor;
+  Sender.Canvas.TextOut(R.Left + 2, TextY, MainPart);
+
+  Sender.Canvas.Font.Style := [];
+  Sender.Canvas.Font.Color := SuffixColor;
+  Sender.Canvas.TextOut(R.Left + 2 + Sender.Canvas.TextWidth(MainPart), TextY, SuffixPart);
 end;
 
 procedure TMainForm.miToolMetadataSearchClick(Sender: TObject);

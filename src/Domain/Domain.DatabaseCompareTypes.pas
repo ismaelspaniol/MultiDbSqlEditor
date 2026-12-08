@@ -56,6 +56,12 @@ type
   end;
   TCompareDiffItemArray = array of TCompareDiffItem;
 
+  TCompareScriptLineRange = record
+    StartLine: Integer; // 1-based line number in combined script (0 = not emitted)
+    EndLine: Integer;   // 1-based inclusive last line of item SQL block (0 = not emitted)
+  end;
+  TCompareScriptLineRangeArray = array of TCompareScriptLineRange;
+
   { Resultado completo da comparação entre duas bases de dados }
   TCompareResult = class
   public
@@ -70,12 +76,17 @@ type
     procedure Clear;
     procedure AddItem(const AItem: TCompareDiffItem);
     function SelectedCount: Integer;
-    function BuildCombinedScript(const ASelectedOnly: Boolean = True): string;
+    function BuildCombinedScript(const ASelectedOnly: Boolean = True): string; overload;
+    function BuildCombinedScript(
+      const ASelectedOnly: Boolean;
+      out AItemRanges: TCompareScriptLineRangeArray
+    ): string; overload;
   end;
 
 function DefaultCompareOptions: TCompareOptions;
 function CompareObjectCategoryToStr(const ACat: TCompareObjectCategory): string;
 function CompareDiffStatusToStr(const AStatus: TCompareDiffStatus): string;
+function FormatCompareItemScriptHeader(const AItem: TCompareDiffItem): string;
 
 implementation
 
@@ -120,6 +131,15 @@ begin
   else
     Result := '---';
   end;
+end;
+
+function FormatCompareItemScriptHeader(const AItem: TCompareDiffItem): string;
+begin
+  Result := Format('-- [%s] %s (%s)', [
+    CompareObjectCategoryToStr(AItem.Category),
+    AItem.ObjectName,
+    CompareDiffStatusToStr(AItem.Status)
+  ]);
 end;
 
 { TCompareResult }
@@ -169,12 +189,30 @@ end;
 
 function TCompareResult.BuildCombinedScript(const ASelectedOnly: Boolean): string;
 var
-  SL: TStringList;
+  Ranges: TCompareScriptLineRangeArray;
+begin
+  Result := BuildCombinedScript(ASelectedOnly, Ranges);
+end;
+
+function TCompareResult.BuildCombinedScript(
+  const ASelectedOnly: Boolean;
+  out AItemRanges: TCompareScriptLineRangeArray
+): string;
+var
+  SL, BlockLines: TStringList;
   I: Integer;
   Item: TCompareDiffItem;
   SqlBlock: string;
 begin
+  SetLength(AItemRanges, Length(Items));
+  for I := 0 to High(AItemRanges) do
+  begin
+    AItemRanges[I].StartLine := 0;
+    AItemRanges[I].EndLine := 0;
+  end;
+
   SL := TStringList.Create;
+  BlockLines := TStringList.Create;
   try
     SL.Add(Format('-- Script de atualização gerado pelo Database Comparer (%s)',
       [DatabaseTypeToStr(DatabaseType)]));
@@ -192,31 +230,32 @@ begin
       if SqlBlock = '' then
         Continue;
 
-      SL.Add(Format('-- [%s] %s (%s)', [
-        CompareObjectCategoryToStr(Item.Category),
-        Item.ObjectName,
-        CompareDiffStatusToStr(Item.Status)
-      ]));
+      AItemRanges[I].StartLine := SL.Count + 1;
+      SL.Add(FormatCompareItemScriptHeader(Item));
 
       if (DatabaseType = dtFirebird) and Item.NeedsSetTerm then
       begin
         if (SqlBlock <> '') and (SqlBlock[Length(SqlBlock)] = ';') then
           SqlBlock := TrimRight(Copy(SqlBlock, 1, Length(SqlBlock) - 1));
         SL.Add('SET TERM ^ ;');
-        SL.Add(SqlBlock + '^');
+        BlockLines.Text := SqlBlock + '^';
+        SL.AddStrings(BlockLines);
         SL.Add('SET TERM ; ^');
       end
       else
       begin
         if (SqlBlock <> '') and (SqlBlock[Length(SqlBlock)] <> ';') then
           SqlBlock := SqlBlock + ';';
-        SL.Add(SqlBlock);
+        BlockLines.Text := SqlBlock;
+        SL.AddStrings(BlockLines);
       end;
+      AItemRanges[I].EndLine := SL.Count;
       SL.Add('');
     end;
 
     Result := TrimRight(SL.Text) + LineEnding;
   finally
+    BlockLines.Free;
     SL.Free;
   end;
 end;

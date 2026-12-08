@@ -301,6 +301,14 @@
         <IsPartOfProject Value="True"/>
       </Unit>
       <Unit>
+        <Filename Value="src\Presentation\Presentation.SqlSelectionHighlight.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
+        <Filename Value="src\Presentation\Presentation.ExplorerTreeIcons.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
         <Filename Value="src\Presentation\Presentation.DdlPreviewDialog.pas"/>
         <IsPartOfProject Value="True"/>
       </Unit>

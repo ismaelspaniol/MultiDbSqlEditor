@@ -6,7 +6,7 @@ interface
 
 uses
   Classes, SysUtils, Types, Math, Clipbrd, Forms, Controls, Graphics, Dialogs,
-  ExtCtrls, StdCtrls, ComCtrls, Grids, CheckLst, LCLType,
+  ExtCtrls, StdCtrls, ComCtrls, Grids, CheckLst, LCLType, LazUTF8,
   SynEdit, SynHighlighterSQL,
   Domain.DatabaseTypes,
   Domain.ConnectionProfile,
@@ -166,6 +166,7 @@ type
     function FormatProfileComboCaption(const AProfile: TConnectionProfile): string;
     procedure EnsureConnSuggestBox;
     procedure UpdateConnSuggestList(const AFilter: string);
+    procedure RestoreComboAutoSelectAsync(Data: PtrInt);
     procedure HideConnSuggest(const ARestoreText: Boolean);
     procedure ApplySelectedProfile(const AProfile: TConnectionProfile);
     procedure cbConnectionDropDown(Sender: TObject);
@@ -265,6 +266,8 @@ uses
 
 destructor TScriptExecutorFrame.Destroy;
 begin
+  if Forms.Application <> nil then
+    Forms.Application.RemoveAsyncCalls(Self);
   DetachAndCancel;
   if FSession <> nil then
   begin
@@ -917,15 +920,20 @@ begin
     CurText := cbConnection.Text;
     CurSel := cbConnection.SelStart;
     FIsUpdatingConnCombo := True;
+    cbConnection.AutoSelect := False;
     try
       cbConnection.DroppedDown := False;
       if cbConnection.Text <> CurText then
         cbConnection.Text := CurText;
+      if CurSel < 0 then
+        CurSel := UTF8Length(cbConnection.Text);
       cbConnection.SelStart := CurSel;
       cbConnection.SelLength := 0;
     finally
       FIsUpdatingConnCombo := False;
     end;
+    if Forms.Application <> nil then
+      Forms.Application.QueueAsyncCall(@RestoreComboAutoSelectAsync, 0);
   end;
 
   Q := LowerCase(Trim(AFilter));
@@ -1078,8 +1086,24 @@ begin
   end;
 end;
 
+procedure TScriptExecutorFrame.RestoreComboAutoSelectAsync(Data: PtrInt);
+begin
+  if (cbConnection = nil) or (csDestroying in ComponentState) or
+     (csDestroying in cbConnection.ComponentState) then
+    Exit;
+  cbConnection.AutoSelect := True;
+  if cbConnection.Focused and (cbConnection.SelLength > 0) and
+     (lbConnSuggest <> nil) and lbConnSuggest.Visible then
+  begin
+    cbConnection.SelStart := UTF8Length(cbConnection.Text);
+    cbConnection.SelLength := 0;
+  end;
+end;
+
 procedure TScriptExecutorFrame.cbConnectionExit(Sender: TObject);
 begin
+  if cbConnection <> nil then
+    cbConnection.AutoSelect := True;
   if (lbConnSuggest <> nil) and lbConnSuggest.Focused then
     Exit;
   HideConnSuggest(True);

@@ -6,11 +6,13 @@ interface
 
 uses
   Classes, SysUtils, Math, Clipbrd, Forms, Controls, Graphics, Dialogs, ExtCtrls, StdCtrls,
-  ComCtrls, LCLType, SynEdit, SynHighlighterSQL,
+  ComCtrls, Grids, LCLType, SynEdit, SynHighlighterSQL,
   Domain.DatabaseTypes,
   Domain.ConnectionProfile,
   Domain.QueryResult,
   Domain.Interfaces,
+  Domain.TableStructureTypes,
+  Domain.TableDdlBuilder,
   Application.ManageDatabaseObjectsUseCase,
   Presentation.QueryResultGridFrame,
   Presentation.SqlCompletionController,
@@ -75,8 +77,18 @@ type
     FOriginalDDL: string;
     FIsDirty: Boolean;
     FIsLoadingDDL: Boolean;
+    FBtnUsedBy: TButton;
+    FTsUsedBy: TTabSheet;
+    FGrdUsedBy: TStringGrid;
+    FUsedByDeps: TTableDependencyInfoArray;
+    FUsedByLoaded: Boolean;
     FOnObjectChanged: TObjectChangedEvent;
     FOnOpenViewData: TOpenViewDataEvent;
+    procedure EnsureUsedByControls;
+    procedure LoadUsedBy(const AForceRefresh: Boolean);
+    procedure HandleUsedByButtonClick(Sender: TObject);
+    procedure HandleBottomPageChanged(Sender: TObject);
+    procedure HandleUsedByGridDblClick(Sender: TObject);
     procedure LogMessage(const AMsg: string);
     procedure SetDirty(const ADirty: Boolean);
     procedure CloseExecSession(const ARollbackIfPending: Boolean = True);
@@ -99,9 +111,12 @@ type
       const AIsNewObject: Boolean = False
     );
     procedure ClearMetadataCache;
+    procedure RestoreUnsavedContent(const ASqlText: string);
     function ProfileId: string;
     property ObjectKind: TSchemaObjectKind read FObjectKind;
     property ObjectName: string read FObjectName;
+    property IsNewObject: Boolean read FIsNewObject;
+    property IsDirty: Boolean read FIsDirty;
     property OnObjectChanged: TObjectChangedEvent read FOnObjectChanged write FOnObjectChanged;
     property OnOpenViewData: TOpenViewDataEvent read FOnOpenViewData write FOnOpenViewData;
     property OnOpenObject: TOpenDbObjectLinkEvent read FOnOpenObject write FOnOpenObject;
@@ -130,6 +145,17 @@ begin
     FCompletionCtrl.ClearMetadataCache;
   if FLinkCtrl <> nil then
     FLinkCtrl.ClearCache;
+end;
+
+procedure TObjectEditorFrame.RestoreUnsavedContent(const ASqlText: string);
+begin
+  FIsLoadingDDL := True;
+  try
+    SynEdit1.Lines.Text := ASqlText;
+  finally
+    FIsLoadingDDL := False;
+  end;
+  SetDirty(True);
 end;
 
 procedure TObjectEditorFrame.HandleOpenObjectLink(
@@ -403,7 +429,149 @@ begin
   SynEdit1.ReadOnly := (FObjectKind in [sokTables, sokGenerators]);
   if tsResult <> nil then
     tsResult.TabVisible := (FObjectKind = sokProcedures);
+  if FBtnUsedBy <> nil then
+  begin
+    FBtnUsedBy.Visible := (FObjectKind = sokProcedures);
+    FBtnUsedBy.Enabled := (FObjectKind = sokProcedures) and (not FIsNewObject);
+  end;
+  if FTsUsedBy <> nil then
+    FTsUsedBy.TabVisible := (FObjectKind = sokProcedures);
   UpdateToolbarLayout;
+end;
+
+procedure TObjectEditorFrame.EnsureUsedByControls;
+begin
+  if FBtnUsedBy = nil then
+  begin
+    FBtnUsedBy := TButton.Create(Self);
+    FBtnUsedBy.Parent := pnlToolbar;
+    FBtnUsedBy.AutoSize := True;
+    FBtnUsedBy.Constraints.MinHeight := 26;
+    FBtnUsedBy.BorderSpacing.Left := 2;
+    FBtnUsedBy.BorderSpacing.Top := 2;
+    FBtnUsedBy.BorderSpacing.Right := 4;
+    FBtnUsedBy.BorderSpacing.Bottom := 2;
+    FBtnUsedBy.Caption := 'Onde é Utilizada';
+    FBtnUsedBy.Hint := 'Listar objetos que utilizam esta procedure (duplo clique para abrir)';
+    FBtnUsedBy.ShowHint := True;
+    FBtnUsedBy.Visible := False;
+    FBtnUsedBy.OnClick := @HandleUsedByButtonClick;
+  end;
+
+  if FTsUsedBy = nil then
+  begin
+    FTsUsedBy := TTabSheet.Create(Self);
+    FTsUsedBy.PageControl := pgBottom;
+    FTsUsedBy.Caption := 'Onde é Utilizada';
+    FTsUsedBy.TabVisible := False;
+
+    FGrdUsedBy := TStringGrid.Create(Self);
+    FGrdUsedBy.Parent := FTsUsedBy;
+    FGrdUsedBy.Align := alClient;
+    FGrdUsedBy.ColCount := 3;
+    FGrdUsedBy.FixedCols := 0;
+    FGrdUsedBy.FixedRows := 1;
+    FGrdUsedBy.RowCount := 1;
+    FGrdUsedBy.DefaultRowHeight := 22;
+    FGrdUsedBy.Options := [goFixedVertLine, goFixedHorzLine, goVertLine, goHorzLine, goRowSelect, goColSizing, goThumbTracking];
+    FGrdUsedBy.Cells[0, 0] := 'Objeto';
+    FGrdUsedBy.Cells[1, 0] := 'Tipo';
+    FGrdUsedBy.Cells[2, 0] := 'Detalhe';
+    FGrdUsedBy.ColWidths[0] := 320;
+    FGrdUsedBy.ColWidths[1] := 160;
+    FGrdUsedBy.ColWidths[2] := 340;
+    FGrdUsedBy.OnDblClick := @HandleUsedByGridDblClick;
+
+    pgBottom.OnChange := @HandleBottomPageChanged;
+  end;
+end;
+
+procedure TObjectEditorFrame.LoadUsedBy(const AForceRefresh: Boolean);
+var
+  I, R: Integer;
+begin
+  if (FUseCase = nil) or (FProfile = nil) or (FObjectKind <> sokProcedures) or FIsNewObject then
+    Exit;
+  if FUsedByLoaded and (not AForceRefresh) then
+    Exit;
+
+  Screen.Cursor := crHourGlass;
+  try
+    try
+      FUsedByDeps := FUseCase.LoadObjectUsedBy(FProfile, FObjectKind, FObjectName);
+      FUsedByLoaded := True;
+      if FGrdUsedBy <> nil then
+      begin
+        if Length(FUsedByDeps) = 0 then
+          FGrdUsedBy.RowCount := 1
+        else
+        begin
+          FGrdUsedBy.RowCount := Length(FUsedByDeps) + 1;
+          for I := 0 to High(FUsedByDeps) do
+          begin
+            R := I + 1;
+            FGrdUsedBy.Cells[0, R] := FUsedByDeps[I].ObjectName;
+            FGrdUsedBy.Cells[1, R] := FUsedByDeps[I].ObjectType;
+            FGrdUsedBy.Cells[2, R] := FUsedByDeps[I].FieldOrDetail;
+          end;
+        end;
+      end;
+      if FTsUsedBy <> nil then
+        FTsUsedBy.Caption := Format('Onde é Utilizada (%d)', [Length(FUsedByDeps)]);
+    except
+      on E: Exception do
+      begin
+        LogMessage('ERRO AO CARREGAR ONDE É UTILIZADA: ' + E.Message);
+        pgBottom.ActivePage := tsLog;
+      end;
+    end;
+  finally
+    Screen.Cursor := crDefault;
+  end;
+end;
+
+procedure TObjectEditorFrame.HandleUsedByButtonClick(Sender: TObject);
+begin
+  if (FObjectKind <> sokProcedures) or FIsNewObject or (FTsUsedBy = nil) then
+    Exit;
+  if pgBottom.Height < 140 then
+    pgBottom.Height := 160;
+  pgBottom.ActivePage := FTsUsedBy;
+  LoadUsedBy(True);
+end;
+
+procedure TObjectEditorFrame.HandleBottomPageChanged(Sender: TObject);
+begin
+  if (FTsUsedBy <> nil) and (pgBottom.ActivePage = FTsUsedBy) then
+    LoadUsedBy(False);
+end;
+
+procedure TObjectEditorFrame.HandleUsedByGridDblClick(Sender: TObject);
+var
+  MousePos: TPoint;
+  ACol, ARow: Integer;
+  Dep: TTableDependencyInfo;
+  Kind: TSchemaObjectKind;
+begin
+  if (FGrdUsedBy = nil) or (FProfile = nil) or (not Assigned(FOnOpenObject)) then
+    Exit;
+
+  MousePos := FGrdUsedBy.ScreenToClient(Mouse.CursorPos);
+  FGrdUsedBy.MouseToCell(MousePos.X, MousePos.Y, ACol, ARow);
+  if (ARow < 1) or (ARow - 1 > High(FUsedByDeps)) then
+    Exit;
+
+  Dep := FUsedByDeps[ARow - 1];
+  if not TryResolveDependencyObjectKind(FProfile.DatabaseType, Dep.ObjectType, Kind) then
+  begin
+    LogMessage(Format('Objeto "%s" (%s) não possui editor direto.', [Dep.ObjectName, Dep.ObjectType]));
+    Exit;
+  end;
+
+  if (Kind = FObjectKind) and SameText(Dep.ObjectName, FObjectName) then
+    Exit;
+
+  FOnOpenObject(FProfile, Kind, Dep.ObjectName);
 end;
 
 procedure TObjectEditorFrame.Initialize(
@@ -494,6 +662,14 @@ begin
   else
     FreeAndNil(FCompletionCtrl);
 
+  EnsureUsedByControls;
+  FUsedByLoaded := False;
+  SetLength(FUsedByDeps, 0);
+  if FGrdUsedBy <> nil then
+    FGrdUsedBy.RowCount := 1;
+  if FTsUsedBy <> nil then
+    FTsUsedBy.Caption := 'Onde é Utilizada';
+
   UpdateTitleAndButtons;
   if FObjectKind = sokTables then
     LogMessage('DDL da tabela carregado (somente visualização). Use "Copiar DDL" ou "Ver Dados (SELECT)".')
@@ -534,6 +710,7 @@ begin
       SetDirty(False);
       LogMessage('SUCESSO: ' + Msg);
       ClearMetadataCache;
+      FUsedByLoaded := False;
       if FIsNewObject then
       begin
         ExtractedName := TryExtractObjectNameFromDDL(SynEdit1.Lines.Text);
@@ -541,7 +718,15 @@ begin
         begin
           FObjectName := ExtractedName;
           FIsNewObject := False;
-          UpdateTitleAndButtons;
+          EnsureUsedByControls;
+  FUsedByLoaded := False;
+  SetLength(FUsedByDeps, 0);
+  if FGrdUsedBy <> nil then
+    FGrdUsedBy.RowCount := 1;
+  if FTsUsedBy <> nil then
+    FTsUsedBy.Caption := 'Onde é Utilizada';
+
+  UpdateTitleAndButtons;
           if Parent is TTabSheet then
           begin
             case FObjectKind of
@@ -558,6 +743,8 @@ begin
       end;
       if Assigned(FOnObjectChanged) then
         FOnObjectChanged(FProfile.Id, FObjectKind);
+      if (FTsUsedBy <> nil) and (pgBottom.ActivePage = FTsUsedBy) then
+        LoadUsedBy(True);
     end
     else if IsDdlCancelledMessage(Msg) then
       LogMessage('Compilação cancelada pelo usuário.')
@@ -835,6 +1022,9 @@ begin
       end;
       SetDirty(False);
       LogMessage('Definição recarregada do banco de dados.');
+      FUsedByLoaded := False;
+      if (FTsUsedBy <> nil) and (pgBottom.ActivePage = FTsUsedBy) then
+        LoadUsedBy(True);
     except
       on E: Exception do
       begin
@@ -881,9 +1071,13 @@ begin
       btnReload.Enabled := False;
       btnViewData.Visible := False;
       btnDropObject.Enabled := False;
+      if FBtnUsedBy <> nil then
+        FBtnUsedBy.Enabled := False;
       UpdateToolbarLayout;
       if Assigned(FOnObjectChanged) then
         FOnObjectChanged(FProfile.Id, FObjectKind);
+      if (FTsUsedBy <> nil) and (pgBottom.ActivePage = FTsUsedBy) then
+        LoadUsedBy(True);
     end
     else if IsDdlCancelledMessage(Msg) then
       LogMessage('Exclusão cancelada pelo usuário.')

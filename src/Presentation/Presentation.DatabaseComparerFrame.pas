@@ -107,6 +107,9 @@ type
     FOnOpenSqlInNewTab: TOpenSqlInNewTabEvent;
     FSourceLineDiffs: array of TDDLLineDiffKind;
     FTargetLineDiffs: array of TDDLLineDiffKind;
+    FItemScriptRanges: TCompareScriptLineRangeArray;
+    FHighlightedScriptStartLine: Integer;
+    FHighlightedScriptEndLine: Integer;
     lbConnSuggest: TListBox;
     FActiveSuggestCombo: TComboBox;
     FIsUpdatingConnCombo: Boolean;
@@ -116,6 +119,7 @@ type
     procedure RestoreComboSelection(const ACombo: TComboBox);
     procedure UpdateConnSuggestList(const ACombo: TComboBox; const AFilter: string);
     procedure HideConnSuggest(const ARestoreText: Boolean);
+    procedure RestoreComboAutoSelectAsync(Data: PtrInt);
     procedure ApplySelectedProfileForCombo(const ACombo: TComboBox; const AProfile: TConnectionProfile);
     procedure cbConnDropDown(Sender: TObject);
     procedure cbConnKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -125,6 +129,9 @@ type
     procedure lbConnSuggestExit(Sender: TObject);
     procedure SynEditDDLSpecialLineColors(Sender: TObject; Line: Integer;
       var Special: Boolean; var FG, BG: TColor);
+    procedure SynEditScriptSpecialLineColors(Sender: TObject; Line: Integer;
+      var Special: Boolean; var FG, BG: TColor);
+    procedure ScrollScriptToItem(const ARowIdx: Integer; const AFocusEditor: Boolean = False);
     procedure ComputeDDLDiffHighlights;
     procedure LogMessage(const AMsg: string);
     procedure ConfigureGrid;
@@ -162,6 +169,9 @@ type
       const AInitialSourceId: string = ''
     );
     procedure RefreshConnections(const AConnections: TConnectionProfileList);
+    procedure SelectProfilesById(const ASourceId, ATargetId: string);
+    function SourceProfileId: string;
+    function TargetProfileId: string;
     function UsesProfile(const AProfileId: string): Boolean;
     function IsBusy: Boolean;
     procedure DetachAndCancel;
@@ -173,12 +183,15 @@ type
 implementation
 
 uses
-  Math;
+  Math,
+  LazUTF8;
 
 {$R *.lfm}
 
 destructor TDatabaseComparerFrame.Destroy;
 begin
+  if Forms.Application <> nil then
+    Forms.Application.RemoveAsyncCalls(Self);
   SaveSettings;
   DetachAndCancel;
   FreeAndNil(FResult);
@@ -323,6 +336,10 @@ begin
   SynEditScript.Keystrokes.ResetDefaults;
   SynEditSourceDDL.Keystrokes.ResetDefaults;
   SynEditTargetDDL.Keystrokes.ResetDefaults;
+  SetLength(FItemScriptRanges, 0);
+  FHighlightedScriptStartLine := 0;
+  FHighlightedScriptEndLine := 0;
+  SynEditScript.OnSpecialLineColors := @SynEditScriptSpecialLineColors;
   SynEditSourceDDL.OnSpecialLineColors := @SynEditDDLSpecialLineColors;
   SynEditTargetDDL.OnSpecialLineColors := @SynEditDDLSpecialLineColors;
 
@@ -418,6 +435,64 @@ begin
     FIsUpdatingConnCombo := False;
   end;
   HideConnSuggest(False);
+end;
+
+procedure TDatabaseComparerFrame.SelectProfilesById(const ASourceId, ATargetId: string);
+var
+  I: Integer;
+begin
+  if IsBusy then
+    Exit;
+
+  if Trim(ASourceId) <> '' then
+  begin
+    FSourceProfileId := Trim(ASourceId);
+    for I := 0 to cbSourceConn.Items.Count - 1 do
+    begin
+      if (cbSourceConn.Items.Objects[I] <> nil) and
+         SameText(TConnectionProfile(cbSourceConn.Items.Objects[I]).Id, FSourceProfileId) then
+      begin
+        ApplySelectedProfileForCombo(cbSourceConn, TConnectionProfile(cbSourceConn.Items.Objects[I]));
+        Break;
+      end;
+    end;
+  end;
+
+  if Trim(ATargetId) <> '' then
+  begin
+    FTargetProfileId := Trim(ATargetId);
+    for I := 0 to cbTargetConn.Items.Count - 1 do
+    begin
+      if (cbTargetConn.Items.Objects[I] <> nil) and
+         SameText(TConnectionProfile(cbTargetConn.Items.Objects[I]).Id, FTargetProfileId) then
+      begin
+        ApplySelectedProfileForCombo(cbTargetConn, TConnectionProfile(cbTargetConn.Items.Objects[I]));
+        Break;
+      end;
+    end;
+  end;
+end;
+
+function TDatabaseComparerFrame.SourceProfileId: string;
+var
+  P: TConnectionProfile;
+begin
+  P := SelectedSourceProfile;
+  if P <> nil then
+    Result := P.Id
+  else
+    Result := FSourceProfileId;
+end;
+
+function TDatabaseComparerFrame.TargetProfileId: string;
+var
+  P: TConnectionProfile;
+begin
+  P := SelectedTargetProfile;
+  if P <> nil then
+    Result := P.Id
+  else
+    Result := FTargetProfileId;
 end;
 
 function TDatabaseComparerFrame.UsesProfile(const AProfileId: string): Boolean;
@@ -643,14 +718,126 @@ end;
 procedure TDatabaseComparerFrame.RebuildCombinedScript;
 begin
   if FResult = nil then
-    SynEditScript.Clear
+  begin
+    SynEditScript.Clear;
+    SetLength(FItemScriptRanges, 0);
+    FHighlightedScriptStartLine := 0;
+    FHighlightedScriptEndLine := 0;
+    SynEditScript.Invalidate;
+  end
   else
-    SynEditScript.Lines.Text := FResult.BuildCombinedScript(True);
+  begin
+    SynEditScript.Lines.Text := FResult.BuildCombinedScript(True, FItemScriptRanges);
+    FHighlightedScriptStartLine := 0;
+    FHighlightedScriptEndLine := 0;
+    if (grdDiffs.Row >= 1) and (grdDiffs.Row - 1 <= High(FResult.Items)) then
+      ScrollScriptToItem(grdDiffs.Row - 1, False)
+    else
+      SynEditScript.Invalidate;
+  end;
 
   btnCopyScript.Enabled := (not IsBusy) and (Trim(SynEditScript.Lines.Text) <> '');
   btnSaveScript.Enabled := btnCopyScript.Enabled;
   btnOpenInEditor.Enabled := btnCopyScript.Enabled;
   btnExecuteScript.Enabled := btnCopyScript.Enabled and (SelectedTargetProfile <> nil);
+end;
+
+procedure TDatabaseComparerFrame.SynEditScriptSpecialLineColors(
+  Sender: TObject;
+  Line: Integer;
+  var Special: Boolean;
+  var FG, BG: TColor
+);
+begin
+  if (FHighlightedScriptStartLine > 0) and
+     (Line >= FHighlightedScriptStartLine) and
+     (Line <= FHighlightedScriptEndLine) then
+  begin
+    Special := True;
+    BG := RGBToColor(232, 244, 255);
+  end;
+end;
+
+procedure TDatabaseComparerFrame.ScrollScriptToItem(
+  const ARowIdx: Integer;
+  const AFocusEditor: Boolean
+);
+var
+  HeaderLine, LineText: string;
+  StartLine, EndLine, TargetOccur, SeenOccur, I: Integer;
+begin
+  if (FResult = nil) or (ARowIdx < 0) or (ARowIdx > High(FResult.Items)) or
+     (SynEditScript.Lines.Count = 0) then
+  begin
+    FHighlightedScriptStartLine := 0;
+    FHighlightedScriptEndLine := 0;
+    SynEditScript.Invalidate;
+    Exit;
+  end;
+
+  HeaderLine := FormatCompareItemScriptHeader(FResult.Items[ARowIdx]);
+  StartLine := 0;
+  EndLine := 0;
+
+  if (ARowIdx <= High(FItemScriptRanges)) and
+     (FItemScriptRanges[ARowIdx].StartLine >= 1) and
+     (FItemScriptRanges[ARowIdx].StartLine <= SynEditScript.Lines.Count) and
+     (Trim(SynEditScript.Lines[FItemScriptRanges[ARowIdx].StartLine - 1]) = HeaderLine) then
+  begin
+    StartLine := FItemScriptRanges[ARowIdx].StartLine;
+    EndLine := Min(FItemScriptRanges[ARowIdx].EndLine, SynEditScript.Lines.Count);
+  end
+  else if FResult.Items[ARowIdx].Selected and (Trim(FResult.Items[ARowIdx].UpdateSQL) <> '') then
+  begin
+    TargetOccur := 0;
+    for I := 0 to ARowIdx - 1 do
+      if FResult.Items[I].Selected and (Trim(FResult.Items[I].UpdateSQL) <> '') and
+         (FormatCompareItemScriptHeader(FResult.Items[I]) = HeaderLine) then
+        Inc(TargetOccur);
+
+    SeenOccur := 0;
+    for I := 0 to SynEditScript.Lines.Count - 1 do
+    begin
+      if Trim(SynEditScript.Lines[I]) = HeaderLine then
+      begin
+        if SeenOccur = TargetOccur then
+        begin
+          StartLine := I + 1;
+          EndLine := StartLine;
+          while EndLine < SynEditScript.Lines.Count do
+          begin
+            LineText := Trim(SynEditScript.Lines[EndLine]);
+            if (LineText = '') or (Pos('-- [', LineText) = 1) then
+              Break;
+            Inc(EndLine);
+          end;
+          Break;
+        end;
+        Inc(SeenOccur);
+      end;
+    end;
+  end;
+
+  if StartLine <= 0 then
+  begin
+    FHighlightedScriptStartLine := 0;
+    FHighlightedScriptEndLine := 0;
+    SynEditScript.Invalidate;
+    Exit;
+  end;
+
+  FHighlightedScriptStartLine := StartLine;
+  FHighlightedScriptEndLine := Max(StartLine, EndLine);
+  SynEditScript.CaretXY := Point(1, StartLine);
+  SynEditScript.TopLine := Max(1, StartLine - 2);
+  SynEditScript.Invalidate;
+
+  if AFocusEditor then
+  begin
+    pgDetails.ActivePage := tsScript;
+    if SynEditScript.CanFocus then
+      SynEditScript.SetFocus;
+  end;
 end;
 
 procedure TDatabaseComparerFrame.SynEditDDLSpecialLineColors(
@@ -998,15 +1185,20 @@ begin
     CurText := ACombo.Text;
     CurSel := ACombo.SelStart;
     FIsUpdatingConnCombo := True;
+    ACombo.AutoSelect := False;
     try
       ACombo.DroppedDown := False;
       if ACombo.Text <> CurText then
         ACombo.Text := CurText;
+      if CurSel < 0 then
+        CurSel := UTF8Length(ACombo.Text);
       ACombo.SelStart := CurSel;
       ACombo.SelLength := 0;
     finally
       FIsUpdatingConnCombo := False;
     end;
+    if Forms.Application <> nil then
+      Forms.Application.QueueAsyncCall(@RestoreComboAutoSelectAsync, PtrInt(ACombo));
   end;
 
   Q := LowerCase(Trim(AFilter));
@@ -1152,8 +1344,28 @@ begin
   end;
 end;
 
+procedure TDatabaseComparerFrame.RestoreComboAutoSelectAsync(Data: PtrInt);
+var
+  Combo: TComboBox;
+begin
+  Combo := TComboBox(Data);
+  if (Combo = nil) or (csDestroying in ComponentState) or
+     (csDestroying in Combo.ComponentState) then
+    Exit;
+  Combo.AutoSelect := True;
+  if Combo.Focused and (Combo.SelLength > 0) and
+     (lbConnSuggest <> nil) and lbConnSuggest.Visible and
+     (FActiveSuggestCombo = Combo) then
+  begin
+    Combo.SelStart := UTF8Length(Combo.Text);
+    Combo.SelLength := 0;
+  end;
+end;
+
 procedure TDatabaseComparerFrame.cbConnExit(Sender: TObject);
 begin
+  if Sender is TComboBox then
+    TComboBox(Sender).AutoSelect := True;
   if (lbConnSuggest <> nil) and lbConnSuggest.Focused then
     Exit;
   HideConnSuggest(True);
@@ -1454,8 +1666,16 @@ begin
   if Button <> mbLeft then
     Exit;
   grdDiffs.MouseToCell(X, Y, ACol, ARow);
-  if (ARow >= 1) and (ACol = 0) then
-    ToggleRowSelection(ARow - 1);
+  if ARow >= 1 then
+  begin
+    if ACol = 0 then
+    begin
+      ToggleRowSelection(ARow - 1);
+      ScrollScriptToItem(ARow - 1, False);
+    end
+    else
+      ScrollScriptToItem(ARow - 1, ssDouble in Shift);
+  end;
 end;
 
 procedure TDatabaseComparerFrame.grdDiffsKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -1475,7 +1695,10 @@ procedure TDatabaseComparerFrame.grdDiffsSelectCell(
 );
 begin
   if aRow >= 1 then
+  begin
     ShowRowDDL(aRow - 1);
+    ScrollScriptToItem(aRow - 1, False);
+  end;
 end;
 
 procedure TDatabaseComparerFrame.grdDiffsPrepareCanvas(

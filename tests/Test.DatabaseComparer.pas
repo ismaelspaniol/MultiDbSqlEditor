@@ -29,6 +29,7 @@ type
     procedure TestFirebirdDifferentExceptionMessageAndLineEndings;
     procedure TestFirebirdExtraExceptionDropEmittedAfterTriggers;
     procedure TestFirebirdExceptionsOptionDisabled;
+    procedure TestBuildCombinedScriptTracksItemLineRanges;
   end;
 
 implementation
@@ -351,6 +352,72 @@ begin
       Res.Free;
     end;
   finally
+    TgtSnap.Free;
+    SrcSnap.Free;
+  end;
+end;
+
+procedure TTestDatabaseComparer.TestBuildCombinedScriptTracksItemLineRanges;
+var
+  SrcSnap, TgtSnap: TDatabaseSchemaSnapshot;
+  Opts: TCompareOptions;
+  Res: TCompareResult;
+  Ranges: TCompareScriptLineRangeArray;
+  Script: string;
+  SL: TStringList;
+begin
+  Opts := DefaultCompareOptions;
+  Opts.IncludeDropsForExtraObjects := True;
+  SrcSnap := TDatabaseSchemaSnapshot.Create;
+  TgtSnap := TDatabaseSchemaSnapshot.Create;
+  SL := TStringList.Create;
+  try
+    SrcSnap.AddException('EX_NEW', 'Nova exception');
+    TgtSnap.AddException('EX_OLD', 'Exception extra');
+    SrcSnap.AddTrigger(
+      'TR_MULTI',
+      'TABELA',
+      'CREATE OR ALTER TRIGGER TR_MULTI FOR TABELA' + LineEnding +
+      'ACTIVE BEFORE INSERT POSITION 0' + LineEnding +
+      'AS' + LineEnding +
+      'BEGIN' + LineEnding +
+      '  POST_EVENT ''X'';' + LineEnding +
+      'END'
+    );
+
+    Res := CompareSnapshots(dtFirebird, False, SrcSnap, TgtSnap, Opts);
+    try
+      AssertEquals(3, Length(Res.Items));
+      { Ordem esperada: 0 = EX_NEW (Selected=True), 1 = TR_MULTI (Selected=True), 2 = EX_OLD (Selected=False) }
+      AssertTrue(Res.Items[0].Selected);
+      AssertTrue(Res.Items[1].Selected);
+      AssertFalse(Res.Items[2].Selected);
+
+      Script := Res.BuildCombinedScript(True, Ranges);
+      SL.Text := Script;
+
+      AssertEquals(3, Length(Ranges));
+
+      { Item 0: single-line exception }
+      AssertTrue(Ranges[0].StartLine >= 1);
+      AssertTrue(Ranges[0].EndLine > Ranges[0].StartLine);
+      AssertEquals(FormatCompareItemScriptHeader(Res.Items[0]), SL[Ranges[0].StartLine - 1]);
+      AssertEquals(';', Copy(SL[Ranges[0].EndLine - 1], Length(SL[Ranges[0].EndLine - 1]), 1));
+
+      { Item 1: multi-line trigger with SET TERM }
+      AssertTrue(Ranges[1].StartLine > Ranges[0].EndLine);
+      AssertTrue(Ranges[1].EndLine > Ranges[1].StartLine);
+      AssertEquals(FormatCompareItemScriptHeader(Res.Items[1]), SL[Ranges[1].StartLine - 1]);
+      AssertEquals('SET TERM ; ^', SL[Ranges[1].EndLine - 1]);
+
+      { Item 2: unselected -> not emitted }
+      AssertEquals(0, Ranges[2].StartLine);
+      AssertEquals(0, Ranges[2].EndLine);
+    finally
+      Res.Free;
+    end;
+  finally
+    SL.Free;
     TgtSnap.Free;
     SrcSnap.Free;
   end;

@@ -39,6 +39,7 @@ type
     function ExtractTriggerTargetTable(const ASQL: string): string;
     procedure LoadColumnsForTable(const ATableName: string; const ATarget: TStrings);
     procedure FilterCompletionList(const AFilter: string);
+    procedure AdjustCompletionWidth;
     procedure CompletionSearchPosition(var APosition: Integer);
     function CompletionPaintItem(
       const AKey: string;
@@ -74,7 +75,38 @@ type
 implementation
 
 uses
+  LazUTF8,
   Application.ManageDatabaseObjectsUseCase;
+
+function EllipsizeCanvasText(ACanvas: TCanvas; const AText: string; const AMaxWidth: Integer): string;
+var
+  Len, Lo, Hi, Mid: Integer;
+  Candidate: string;
+begin
+  if (ACanvas = nil) or (AText = '') or (AMaxWidth <= 0) then
+    Exit('');
+  if ACanvas.TextWidth(AText) <= AMaxWidth then
+    Exit(AText);
+  if ACanvas.TextWidth('...') > AMaxWidth then
+    Exit('');
+
+  Len := UTF8Length(AText);
+  Lo := 0;
+  Hi := Len;
+  Result := '...';
+  while Lo <= Hi do
+  begin
+    Mid := (Lo + Hi) div 2;
+    Candidate := UTF8Copy(AText, 1, Mid) + '...';
+    if ACanvas.TextWidth(Candidate) <= AMaxWidth then
+    begin
+      Result := Candidate;
+      Lo := Mid + 1;
+    end
+    else
+      Hi := Mid - 1;
+  end;
+end;
 
 function FormatCompletionCandidate(const AName, ATypeInfo: string): string;
 var
@@ -193,9 +225,51 @@ end;
 procedure TSqlCompletionController.EnsureTablesCached;
 var
   Profile: TConnectionProfile;
-  SQL, TblName: string;
+  SQL, ProcName, CurProc, ParamName, ParamType, ParamItem, ParamsText: string;
   Res: TQueryResult;
-  I: Integer;
+  I, FldType: Integer;
+  Row: TQueryRow;
+  LoadedProcs: Boolean;
+
+  procedure FlushProcedure;
+  begin
+    if CurProc <> '' then
+      FCachedTables.Add(FormatCompletionCandidate(CurProc, '(' + ParamsText + ')'));
+    CurProc := '';
+    ParamsText := '';
+  end;
+
+  function LoadPlainObjects(const AQuerySQL: string): Boolean;
+  var
+    QRes: TQueryResult;
+    J: Integer;
+    ObjName: string;
+  begin
+    Result := False;
+    try
+      QRes := FOnExecuteMetadataQuery(AQuerySQL);
+      if QRes = nil then
+        Exit;
+      try
+        if QRes.Success and QRes.HasResultSet and (QRes.ColumnCount > 0) then
+        begin
+          for J := 0 to QRes.RowCount - 1 do
+          begin
+            ObjName := Trim(QRes.GetRow(J)[0].AsText);
+            if ObjName <> '' then
+              FCachedTables.Add(ObjName);
+          end;
+          Result := True;
+        end;
+      finally
+        QRes.Free;
+      end;
+    except
+      on E: Exception do
+        LogException('SqlCompletionController.LoadObjects', E);
+    end;
+  end;
+
 begin
   if (FCachedTables = nil) or (FCachedTables.Count > 0) then
     Exit;
@@ -206,41 +280,203 @@ begin
   if Profile = nil then
     Exit;
 
+  { 1. Tabelas e views }
   if Profile.DatabaseType = dtPostgreSQL then
-    SQL :=
-      'SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() ' +
-      'UNION ' +
-      'SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = current_schema() ' +
-      'ORDER BY 1'
+    SQL := 'SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() ORDER BY 1'
   else if Profile.DatabaseType = dtMariaDB then
     SQL := 'SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() ORDER BY 1'
   else
-    SQL :=
-      'SELECT TRIM(RDB$RELATION_NAME) FROM RDB$RELATIONS WHERE COALESCE(RDB$SYSTEM_FLAG, 0) = 0 ' +
-      'UNION ' +
-      'SELECT TRIM(RDB$PROCEDURE_NAME) FROM RDB$PROCEDURES WHERE COALESCE(RDB$SYSTEM_FLAG, 0) = 0 ' +
-      'ORDER BY 1';
+    SQL := 'SELECT TRIM(RDB$RELATION_NAME) FROM RDB$RELATIONS WHERE COALESCE(RDB$SYSTEM_FLAG, 0) = 0 ORDER BY 1';
 
-  try
-    Res := FOnExecuteMetadataQuery(SQL);
-    if Res = nil then
-      Exit;
+  LoadPlainObjects(SQL);
+
+  { 2. Procedures / Functions com parâmetros de entrada }
+  LoadedProcs := False;
+  if Profile.DatabaseType = dtPostgreSQL then
+  begin
+    SQL :=
+      'SELECT p.proname, COALESCE(pg_get_function_identity_arguments(p.oid), '''') ' +
+      'FROM pg_proc p ' +
+      'JOIN pg_namespace n ON n.oid = p.pronamespace ' +
+      'WHERE n.nspname = current_schema() ' +
+      'ORDER BY p.proname, p.oid';
     try
-      if Res.Success and Res.HasResultSet and (Res.ColumnCount > 0) then
+      Res := FOnExecuteMetadataQuery(SQL);
+      if Res <> nil then
       begin
-        for I := 0 to Res.RowCount - 1 do
-        begin
-          TblName := Trim(Res.GetRow(I)[0].AsText);
-          if TblName <> '' then
-            FCachedTables.Add(TblName);
+        try
+          if Res.Success and Res.HasResultSet and (Res.ColumnCount >= 2) then
+          begin
+            for I := 0 to Res.RowCount - 1 do
+            begin
+              Row := Res.GetRow(I);
+              ProcName := Trim(Row[0].AsText);
+              if ProcName <> '' then
+                FCachedTables.Add(FormatCompletionCandidate(ProcName, '(' + Trim(Row[1].AsText) + ')'));
+            end;
+            LoadedProcs := True;
+          end;
+        finally
+          Res.Free;
         end;
       end;
-    finally
-      Res.Free;
+    except
+      on E: Exception do
+        LogException('SqlCompletionController.LoadProcParams', E);
     end;
-  except
-    on E: Exception do
-      LogException('SqlCompletionController.LoadObjects', E);
+
+    if not LoadedProcs then
+      LoadPlainObjects(
+        'SELECT p.proname FROM pg_proc p ' +
+        'JOIN pg_namespace n ON n.oid = p.pronamespace ' +
+        'WHERE n.nspname = current_schema() ORDER BY 1'
+      );
+  end
+  else if Profile.DatabaseType = dtMariaDB then
+  begin
+    SQL :=
+      'SELECT ' +
+      '  r.routine_name, ' +
+      '  COALESCE(p.parameter_name, ''''), ' +
+      '  COALESCE(p.dtd_identifier, '''') ' +
+      'FROM information_schema.routines r ' +
+      'LEFT JOIN information_schema.parameters p ' +
+      '  ON p.specific_schema = r.routine_schema ' +
+      ' AND p.specific_name = r.specific_name ' +
+      ' AND p.ordinal_position > 0 ' +
+      ' AND UPPER(COALESCE(p.parameter_mode, ''IN'')) IN (''IN'', ''INOUT'') ' +
+      'WHERE r.routine_schema = DATABASE() ' +
+      'ORDER BY r.routine_name, p.ordinal_position';
+    try
+      Res := FOnExecuteMetadataQuery(SQL);
+      if Res <> nil then
+      begin
+        try
+          if Res.Success and Res.HasResultSet and (Res.ColumnCount >= 3) then
+          begin
+            CurProc := '';
+            ParamsText := '';
+            for I := 0 to Res.RowCount - 1 do
+            begin
+              Row := Res.GetRow(I);
+              ProcName := Trim(Row[0].AsText);
+              if ProcName = '' then
+                Continue;
+              if not SameText(ProcName, CurProc) then
+              begin
+                FlushProcedure;
+                CurProc := ProcName;
+              end;
+              ParamName := Trim(Row[1].AsText);
+              if ParamName <> '' then
+              begin
+                ParamType := Trim(Row[2].AsText);
+                if ParamType <> '' then
+                  ParamItem := ParamName + ' ' + ParamType
+                else
+                  ParamItem := ParamName;
+                if ParamsText <> '' then
+                  ParamsText := ParamsText + ', ';
+                ParamsText := ParamsText + ParamItem;
+              end;
+            end;
+            FlushProcedure;
+            LoadedProcs := True;
+          end;
+        finally
+          Res.Free;
+        end;
+      end;
+    except
+      on E: Exception do
+        LogException('SqlCompletionController.LoadProcParams', E);
+    end;
+
+    if not LoadedProcs then
+      LoadPlainObjects(
+        'SELECT routine_name FROM information_schema.routines WHERE routine_schema = DATABASE() ORDER BY 1'
+      );
+  end
+  else
+  begin
+    SQL :=
+      'SELECT ' +
+      '  TRIM(p.RDB$PROCEDURE_NAME), ' +
+      '  COALESCE(TRIM(pp.RDB$PARAMETER_NAME), ''''), ' +
+      '  COALESCE(f.RDB$FIELD_TYPE, 0), ' +
+      '  COALESCE(f.RDB$FIELD_SUB_TYPE, 0), ' +
+      '  COALESCE(f.RDB$FIELD_LENGTH, 0), ' +
+      '  COALESCE(f.RDB$FIELD_PRECISION, 0), ' +
+      '  COALESCE(f.RDB$FIELD_SCALE, 0), ' +
+      '  COALESCE(f.RDB$CHARACTER_LENGTH, 0) ' +
+      'FROM RDB$PROCEDURES p ' +
+      'LEFT JOIN RDB$PROCEDURE_PARAMETERS pp ' +
+      '  ON pp.RDB$PROCEDURE_NAME = p.RDB$PROCEDURE_NAME ' +
+      ' AND pp.RDB$PARAMETER_TYPE = 0 ' +
+      'LEFT JOIN RDB$FIELDS f ' +
+      '  ON f.RDB$FIELD_NAME = pp.RDB$FIELD_SOURCE ' +
+      'WHERE COALESCE(p.RDB$SYSTEM_FLAG, 0) = 0 ' +
+      'ORDER BY TRIM(p.RDB$PROCEDURE_NAME), pp.RDB$PARAMETER_NUMBER';
+    try
+      Res := FOnExecuteMetadataQuery(SQL);
+      if Res <> nil then
+      begin
+        try
+          if Res.Success and Res.HasResultSet and (Res.ColumnCount >= 8) then
+          begin
+            CurProc := '';
+            ParamsText := '';
+            for I := 0 to Res.RowCount - 1 do
+            begin
+              Row := Res.GetRow(I);
+              ProcName := Trim(Row[0].AsText);
+              if ProcName = '' then
+                Continue;
+              if not SameText(ProcName, CurProc) then
+              begin
+                FlushProcedure;
+                CurProc := ProcName;
+              end;
+              ParamName := Trim(Row[1].AsText);
+              if ParamName <> '' then
+              begin
+                ParamType := '';
+                FldType := StrToIntDef(Trim(Row[2].AsText), 0);
+                if FldType > 0 then
+                  ParamType := DecodeFirebirdFieldType(
+                    '',
+                    FldType,
+                    StrToIntDef(Trim(Row[3].AsText), 0),
+                    StrToIntDef(Trim(Row[4].AsText), 0),
+                    StrToIntDef(Trim(Row[5].AsText), 0),
+                    StrToIntDef(Trim(Row[6].AsText), 0),
+                    StrToIntDef(Trim(Row[7].AsText), 0)
+                  );
+                if ParamType <> '' then
+                  ParamItem := ParamName + ' ' + ParamType
+                else
+                  ParamItem := ParamName;
+                if ParamsText <> '' then
+                  ParamsText := ParamsText + ', ';
+                ParamsText := ParamsText + ParamItem;
+              end;
+            end;
+            FlushProcedure;
+            LoadedProcs := True;
+          end;
+        finally
+          Res.Free;
+        end;
+      end;
+    except
+      on E: Exception do
+        LogException('SqlCompletionController.LoadProcParams', E);
+    end;
+
+    if not LoadedProcs then
+      LoadPlainObjects(
+        'SELECT TRIM(RDB$PROCEDURE_NAME) FROM RDB$PROCEDURES WHERE COALESCE(RDB$SYSTEM_FLAG, 0) = 0 ORDER BY 1'
+      );
   end;
 end;
 
@@ -852,14 +1088,26 @@ begin
       if (FCompletion.TheForm <> nil) and (ACanvas = FCompletion.TheForm.Canvas) then
       begin
         PaintRight := FCompletion.TheForm.ClientWidth - GetSystemMetrics(SM_CXVSCROLL) - FCompletion.TheForm.DrawBorderWidth;
-        TypeX := Max(X + 4 + NameW + 14, PaintRight - TypeW - 6);
+        if TypeText[1] = '(' then
+          TypeX := X + 4 + NameW + 10
+        else
+          TypeX := Max(X + 4 + NameW + 14, PaintRight - TypeW - 6);
+        TypeText := EllipsizeCanvasText(ACanvas, TypeText, PaintRight - TypeX - 4);
       end
       else
-        TypeX := X + 4 + NameW + 14;
+      begin
+        if TypeText[1] = '(' then
+          TypeX := X + 4 + NameW + 10
+        else
+          TypeX := X + 4 + NameW + 14;
+      end;
 
-      if not Selected then
-        ACanvas.Font.Color := clGrayText;
-      ACanvas.TextOut(TypeX, Y, TypeText);
+      if TypeText <> '' then
+      begin
+        if not Selected then
+          ACanvas.Font.Color := clGrayText;
+        ACanvas.TextOut(TypeX, Y, TypeText);
+      end;
     end;
   finally
     ACanvas.Brush.Style := OldBrushStyle;
@@ -886,6 +1134,46 @@ begin
     Result.X := 4 + ACanvas.TextWidth(AKey) + 14 + ACanvas.TextWidth(TypeText) + 8
   else
     Result.X := 4 + ACanvas.TextWidth(AKey) + 8;
+end;
+
+procedure TSqlCompletionController.AdjustCompletionWidth;
+var
+  MeasureCanvas: TCanvas;
+  I, LimitCount, ItemW, MaxWidth: Integer;
+  ItemName, ItemType: string;
+begin
+  if FCompletion = nil then
+    Exit;
+
+  MeasureCanvas := nil;
+  if FCompletion.TheForm <> nil then
+    MeasureCanvas := FCompletion.TheForm.Canvas
+  else if FEditor <> nil then
+    MeasureCanvas := FEditor.Canvas;
+
+  if MeasureCanvas = nil then
+  begin
+    FCompletion.Width := 420;
+    Exit;
+  end;
+
+  MaxWidth := 420;
+  LimitCount := Min(20, FCompletion.ItemList.Count);
+  for I := 0 to LimitCount - 1 do
+  begin
+    ItemName := FCompletion.ItemList[I];
+    ItemType := '';
+    if (FFilteredCandidateTypes <> nil) and (I < FFilteredCandidateTypes.Count) then
+      ItemType := FFilteredCandidateTypes[I];
+
+    ItemW := 4 + MeasureCanvas.TextWidth(ItemName) + 36;
+    if ItemType <> '' then
+      Inc(ItemW, 14 + MeasureCanvas.TextWidth(ItemType));
+    if ItemW > MaxWidth then
+      MaxWidth := ItemW;
+  end;
+
+  FCompletion.Width := Max(420, Min(760, MaxWidth));
 end;
 
 procedure TSqlCompletionController.CompletionSearchPosition(var APosition: Integer);
@@ -919,14 +1207,33 @@ var
   Prefix, WordBeforeDot, TargetTable, FullSQL, StmtSQL: string;
   CaretOff, I: Integer;
   Aliases: TSqlTableAliasArray;
-  Seen: TStringList;
+  SeenEntries, SeenNames: TStringList;
 
-  procedure AddUniqueCandidate(const AValue: string);
+  procedure AddCandidateIfNew(const AEntry: string; const AAllowOverload: Boolean);
+  var
+    CandName, CandInfo: string;
   begin
-    if (Trim(AValue) <> '') and (Seen.IndexOf(AValue) < 0) then
+    SplitCompletionCandidate(AEntry, CandName, CandInfo);
+    if Trim(CandName) = '' then
+      Exit;
+    if AAllowOverload then
     begin
-      Seen.Add(AValue);
-      FAllCompletionCandidates.Add(AValue);
+      if SeenEntries.IndexOf(AEntry) < 0 then
+      begin
+        SeenEntries.Add(AEntry);
+        if SeenNames.IndexOf(CandName) < 0 then
+          SeenNames.Add(CandName);
+        FAllCompletionCandidates.Add(AEntry);
+      end;
+    end
+    else
+    begin
+      if SeenNames.IndexOf(CandName) < 0 then
+      begin
+        SeenNames.Add(CandName);
+        SeenEntries.Add(AEntry);
+        FAllCompletionCandidates.Add(AEntry);
+      end;
     end;
   end;
 
@@ -965,31 +1272,46 @@ begin
     end
     else
     begin
-      Seen := TStringList.Create;
-      Seen.CaseSensitive := False;
-      Seen.Sorted := True;
+      SeenEntries := TStringList.Create;
+      SeenEntries.CaseSensitive := False;
+      SeenEntries.Sorted := True;
+      SeenNames := TStringList.Create;
+      SeenNames.CaseSensitive := False;
+      SeenNames.Sorted := True;
       try
         StmtSQL := ExtractStatementAtOffset(FullSQL, CaretOff);
         Aliases := ExtractSqlTableAliases(StmtSQL);
         for I := 0 to High(Aliases) do
-          AddUniqueCandidate(Aliases[I].AliasName);
+        begin
+          if not SameText(Aliases[I].AliasName, Aliases[I].TableName) then
+            AddCandidateIfNew(Aliases[I].AliasName, False);
+        end;
 
         EnsureTablesCached;
         for I := 0 to FCachedTables.Count - 1 do
-          AddUniqueCandidate(FCachedTables[I]);
+          AddCandidateIfNew(FCachedTables[I], Pos(#9, FCachedTables[I]) > 0);
+
+        for I := 0 to High(Aliases) do
+        begin
+          if SameText(Aliases[I].AliasName, Aliases[I].TableName) then
+            AddCandidateIfNew(Aliases[I].AliasName, False);
+        end;
+
         for I := Low(SqlKeywords) to High(SqlKeywords) do
-          AddUniqueCandidate(SqlKeywords[I]);
+          AddCandidateIfNew(SqlKeywords[I], False);
         if FIncludeProceduralKeywords then
         begin
           for I := Low(ProceduralKeywords) to High(ProceduralKeywords) do
-            AddUniqueCandidate(ProceduralKeywords[I]);
+            AddCandidateIfNew(ProceduralKeywords[I], False);
         end;
       finally
-        Seen.Free;
+        SeenNames.Free;
+        SeenEntries.Free;
       end;
     end;
 
     FilterCompletionList(Prefix);
+    AdjustCompletionWidth;
     FCompletion.CurrentString := Prefix;
     if FCompletion.ItemList.Count > 0 then
       FCompletion.Position := 0

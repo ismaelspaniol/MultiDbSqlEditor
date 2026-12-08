@@ -10,7 +10,8 @@ uses
   Domain.DatabaseTypes,
   Domain.ConnectionProfile,
   Domain.QueryResult,
-  Domain.Interfaces;
+  Domain.Interfaces,
+  Domain.TableStructureTypes;
 
 type
   TProcedureParamMode = (ppmIn, ppmOut, ppmInOut);
@@ -110,6 +111,11 @@ type
       const AAutoCommit: Boolean;
       out AExecutedSQL: string
     ): TQueryResult;
+    function LoadObjectUsedBy(
+      const AProfile: TConnectionProfile;
+      const AKind: TSchemaObjectKind;
+      const AObjectName: string
+    ): TTableDependencyInfoArray;
 
     function GetGeneratorValue(const AProfile: TConnectionProfile; const AGeneratorName: string): Int64;
     function SetGeneratorValue(
@@ -150,6 +156,7 @@ function DecodeFirebirdTriggerType(const ATrigType: Integer): string;
 implementation
 
 uses
+  Domain.TableDdlBuilder,
   Application.ManageTableStructureUseCase;
 
 function EscapeSqlString(const AValue: string): string;
@@ -1957,6 +1964,254 @@ begin
     except
     end;
     Session := nil;
+  end;
+end;
+
+function TManageDatabaseObjectsUseCase.LoadObjectUsedBy(
+  const AProfile: TConnectionProfile;
+  const AKind: TSchemaObjectKind;
+  const AObjectName: string
+): TTableDependencyInfoArray;
+var
+  CleanName, SafeName, RegexName, SQL: string;
+  Res: TQueryResult;
+  Row: TQueryRow;
+  I: Integer;
+
+  procedure AddUniqueUsedBy(const AName, AType, ADetail: string);
+  var
+    J: Integer;
+    CleanObjName, CleanObjType, CleanDetail: string;
+  begin
+    CleanObjName := Trim(AName);
+    CleanObjType := Trim(AType);
+    CleanDetail := Trim(ADetail);
+    if CleanObjName = '' then
+      Exit;
+
+    for J := 0 to High(Result) do
+    begin
+      if SameText(Result[J].ObjectName, CleanObjName) and
+         SameText(Result[J].ObjectType, CleanObjType) then
+      begin
+        if (CleanDetail <> '') and (Pos(CleanDetail, Result[J].FieldOrDetail) = 0) then
+        begin
+          if Result[J].FieldOrDetail <> '' then
+            Result[J].FieldOrDetail := Result[J].FieldOrDetail + ', ' + CleanDetail
+          else
+            Result[J].FieldOrDetail := CleanDetail;
+        end;
+        Exit;
+      end;
+    end;
+
+    J := Length(Result);
+    SetLength(Result, J + 1);
+    Result[J].Direction := tddDependentOnTable;
+    Result[J].ObjectName := CleanObjName;
+    Result[J].ObjectType := CleanObjType;
+    Result[J].FieldOrDetail := CleanDetail;
+  end;
+
+  function EscapeRegexLiteral(const S: string): string;
+  var
+    K: Integer;
+  begin
+    Result := '';
+    for K := 1 to Length(S) do
+    begin
+      if S[K] in ['\', '.', '^', '$', '|', '?', '*', '+', '(', ')', '[', ']', '{', '}'] then
+        Result := Result + '\' + S[K]
+      else
+        Result := Result + S[K];
+    end;
+  end;
+
+begin
+  SetLength(Result, 0);
+  CleanName := Trim(AObjectName);
+  if (AProfile = nil) or (CleanName = '') then
+    Exit;
+
+  SafeName := EscapeSqlString(CleanName);
+
+  if AProfile.DatabaseType = dtFirebird then
+  begin
+    SQL := Format(
+      'SELECT DISTINCT ' +
+      '  TRIM(d.RDB$DEPENDENT_NAME), ' +
+      '  d.RDB$DEPENDENT_TYPE, ' +
+      '  TRIM(COALESCE(d.RDB$FIELD_NAME, '''')) ' +
+      'FROM RDB$DEPENDENCIES d ' +
+      'WHERE UPPER(TRIM(d.RDB$DEPENDED_ON_NAME)) = UPPER(''%s'') ' +
+      '  AND UPPER(TRIM(d.RDB$DEPENDENT_NAME)) <> UPPER(''%s'') ' +
+      'ORDER BY 2, 1, 3',
+      [SafeName, SafeName]
+    );
+    Res := ExecuteSingleQuery(AProfile, SQL);
+    try
+      if (Res <> nil) and Res.HasResultSet then
+      begin
+        for I := 0 to Res.RowCount - 1 do
+        begin
+          Row := Res.GetRow(I);
+          AddUniqueUsedBy(
+            Row[0].AsText,
+            DecodeFirebirdDependencyType(StrToIntDef(Trim(Row[1].AsText), -1)),
+            Row[2].AsText
+          );
+        end;
+      end;
+    finally
+      Res.Free;
+    end;
+  end
+  else if AProfile.DatabaseType = dtPostgreSQL then
+  begin
+    { 1. Views e Materialized Views que referenciam a procedure/function }
+    try
+      SQL := Format(
+        'SELECT DISTINCT vc.relname, ' +
+        '  CASE WHEN vc.relkind = ''m'' THEN ''MATERIALIZED VIEW'' ELSE ''VIEW'' END ' +
+        'FROM pg_depend d ' +
+        'JOIN pg_rewrite rw ON rw.oid = d.objid ' +
+        'JOIN pg_class vc ON vc.oid = rw.ev_class ' +
+        'JOIN pg_proc p ON p.oid = d.refobjid ' +
+        'JOIN pg_namespace n ON n.oid = p.pronamespace ' +
+        'WHERE d.refclassid = ''pg_proc''::regclass ' +
+        '  AND n.nspname = current_schema() ' +
+        '  AND lower(p.proname) = lower(''%s'') ' +
+        'ORDER BY 1',
+        [SafeName]
+      );
+      Res := ExecuteSingleQuery(AProfile, SQL);
+      try
+        if (Res <> nil) and Res.HasResultSet then
+        begin
+          for I := 0 to Res.RowCount - 1 do
+          begin
+            Row := Res.GetRow(I);
+            AddUniqueUsedBy(Row[0].AsText, Row[1].AsText, '');
+          end;
+        end;
+      finally
+        Res.Free;
+      end;
+    except
+    end;
+
+    { 2. Triggers que chamam esta trigger function }
+    try
+      SQL := Format(
+        'SELECT DISTINCT t.tgname, c.relname ' +
+        'FROM pg_trigger t ' +
+        'JOIN pg_class c ON c.oid = t.tgrelid ' +
+        'JOIN pg_proc p ON p.oid = t.tgfoid ' +
+        'JOIN pg_namespace n ON n.oid = p.pronamespace ' +
+        'WHERE NOT t.tgisinternal ' +
+        '  AND n.nspname = current_schema() ' +
+        '  AND lower(p.proname) = lower(''%s'') ' +
+        'ORDER BY 1',
+        [SafeName]
+      );
+      Res := ExecuteSingleQuery(AProfile, SQL);
+      try
+        if (Res <> nil) and Res.HasResultSet then
+        begin
+          for I := 0 to Res.RowCount - 1 do
+          begin
+            Row := Res.GetRow(I);
+            AddUniqueUsedBy(Row[0].AsText, 'TRIGGER', 'Tabela: ' + Trim(Row[1].AsText));
+          end;
+        end;
+      finally
+        Res.Free;
+      end;
+    except
+    end;
+
+    { 3. Outras functions/procedures que citam o nome no corpo }
+    if AKind = sokProcedures then
+    begin
+      try
+        RegexName := EscapeSqlString(EscapeRegexLiteral(CleanName));
+        SQL := Format(
+          'SELECT DISTINCT caller.proname ' +
+          'FROM pg_proc caller ' +
+          'JOIN pg_namespace n ON n.oid = caller.pronamespace ' +
+          'WHERE n.nspname = current_schema() ' +
+          '  AND lower(caller.proname) <> lower(''%s'') ' +
+          '  AND caller.prosrc ~* ''(^|[^a-z0-9_])%s([^a-z0-9_]|$)'' ' +
+          'ORDER BY 1',
+          [SafeName, RegexName]
+        );
+        Res := ExecuteSingleQuery(AProfile, SQL);
+        try
+          if (Res <> nil) and Res.HasResultSet then
+          begin
+            for I := 0 to Res.RowCount - 1 do
+              AddUniqueUsedBy(Res.GetRow(I)[0].AsText, 'FUNCTION', 'Referência no código');
+          end;
+        finally
+          Res.Free;
+        end;
+      except
+      end;
+    end;
+  end
+  else if AProfile.DatabaseType = dtMariaDB then
+  begin
+    RegexName := EscapeSqlString(EscapeRegexLiteral(CleanName));
+    try
+      SQL := Format(
+        'SELECT routine_name, UPPER(routine_type) ' +
+        'FROM information_schema.routines ' +
+        'WHERE routine_schema = DATABASE() ' +
+        '  AND LOWER(routine_name) <> LOWER(''%s'') ' +
+        '  AND routine_definition REGEXP ''(^|[^a-zA-Z0-9_])%s([^a-zA-Z0-9_]|$)'' ' +
+        'ORDER BY 1',
+        [SafeName, RegexName]
+      );
+      Res := ExecuteSingleQuery(AProfile, SQL);
+      try
+        if (Res <> nil) and Res.HasResultSet then
+        begin
+          for I := 0 to Res.RowCount - 1 do
+          begin
+            Row := Res.GetRow(I);
+            AddUniqueUsedBy(Row[0].AsText, Row[1].AsText, 'Referência no código');
+          end;
+        end;
+      finally
+        Res.Free;
+      end;
+    except
+    end;
+
+    try
+      SQL := Format(
+        'SELECT trigger_name, event_object_table ' +
+        'FROM information_schema.triggers ' +
+        'WHERE trigger_schema = DATABASE() ' +
+        '  AND action_statement REGEXP ''(^|[^a-zA-Z0-9_])%s([^a-zA-Z0-9_]|$)'' ' +
+        'ORDER BY 1',
+        [RegexName]
+      );
+      Res := ExecuteSingleQuery(AProfile, SQL);
+      try
+        if (Res <> nil) and Res.HasResultSet then
+        begin
+          for I := 0 to Res.RowCount - 1 do
+          begin
+            Row := Res.GetRow(I);
+            AddUniqueUsedBy(Row[0].AsText, 'TRIGGER', 'Tabela: ' + Trim(Row[1].AsText));
+          end;
+        end;
+      finally
+        Res.Free;
+      end;
+    except
+    end;
   end;
 end;
 
