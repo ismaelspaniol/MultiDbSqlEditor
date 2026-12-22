@@ -39,6 +39,12 @@ type
     CaretX: Integer;
     CaretY: Integer;
     TopLine: Integer;
+    IsFloating: Boolean;
+    WinLeft: Integer;
+    WinTop: Integer;
+    WinWidth: Integer;
+    WinHeight: Integer;
+    WinMaximized: Boolean;
   end;
 
   TWorkspaceState = class
@@ -50,6 +56,7 @@ type
     LeftPanelWidth: Integer;
     LeftPanelVisible: Boolean;
     FloatingWindowsMode: Boolean;
+    ActiveDatabaseProfileId: string;
     HasTreeState: Boolean;
     SelectedTreeNode: string;
     ExpandedTreeNodes: array of string;
@@ -185,6 +192,7 @@ begin
         Result.LeftPanelWidth := Root.Get('leftPanelWidth', 0);
         Result.LeftPanelVisible := Root.Get('leftPanelVisible', True);
         Result.FloatingWindowsMode := Root.Get('floatingWindowsMode', False);
+        Result.ActiveDatabaseProfileId := Root.Get('activeDatabaseProfileId', '');
         Result.HasTreeState := Root.Get('hasTreeState', False);
         Result.SelectedTreeNode := Root.Get('selectedTreeNode', '');
 
@@ -220,6 +228,12 @@ begin
               Tab.CaretX := TabObj.Get('caretX', 1);
               Tab.CaretY := TabObj.Get('caretY', 1);
               Tab.TopLine := TabObj.Get('topLine', 1);
+              Tab.IsFloating := TabObj.Get('isFloating', False);
+              Tab.WinLeft := TabObj.Get('winLeft', 0);
+              Tab.WinTop := TabObj.Get('winTop', 0);
+              Tab.WinWidth := TabObj.Get('winWidth', 0);
+              Tab.WinHeight := TabObj.Get('winHeight', 0);
+              Tab.WinMaximized := TabObj.Get('winMaximized', False);
               Result.AddTab(Tab);
             end;
           end;
@@ -260,6 +274,7 @@ begin
     Root.Add('leftPanelWidth', AState.LeftPanelWidth);
     Root.Add('leftPanelVisible', AState.LeftPanelVisible);
     Root.Add('floatingWindowsMode', AState.FloatingWindowsMode);
+    Root.Add('activeDatabaseProfileId', AState.ActiveDatabaseProfileId);
     Root.Add('hasTreeState', AState.HasTreeState);
     Root.Add('selectedTreeNode', AState.SelectedTreeNode);
 
@@ -288,6 +303,12 @@ begin
       TabObj.Add('caretX', AState.Tabs[I].CaretX);
       TabObj.Add('caretY', AState.Tabs[I].CaretY);
       TabObj.Add('topLine', AState.Tabs[I].TopLine);
+      TabObj.Add('isFloating', AState.Tabs[I].IsFloating);
+      TabObj.Add('winLeft', AState.Tabs[I].WinLeft);
+      TabObj.Add('winTop', AState.Tabs[I].WinTop);
+      TabObj.Add('winWidth', AState.Tabs[I].WinWidth);
+      TabObj.Add('winHeight', AState.Tabs[I].WinHeight);
+      TabObj.Add('winMaximized', AState.Tabs[I].WinMaximized);
       Arr.Add(TabObj);
     end;
     Root.Add('tabs', Arr);

@@ -5,12 +5,27 @@ unit Presentation.QueryResultGridFrame;
 interface
 
 uses
-  Classes, SysUtils, Types, Math, Clipbrd, Forms, Controls, Graphics, Dialogs, ExtCtrls, StdCtrls,
-  ComCtrls, Grids, Menus, LCLType, fpjson, jsonparser,
+  Classes, SysUtils, Types, Math, DateUtils, Clipbrd, Forms, Controls, Graphics, Dialogs, ExtCtrls, StdCtrls,
+  ComCtrls, Grids, Menus, LCLType, Calendar, Spin, fpjson, jsonparser,
   Domain.QueryResult,
   Presentation.UiTheme;
 
 type
+  TGridTemporalKind = (
+    gtkNone,
+    gtkDate,
+    gtkTimeStamp
+  );
+
+  TGridFooterAggKind = (
+    gfaNone,
+    gfaSum,
+    gfaAvg,
+    gfaMin,
+    gfaMax,
+    gfaCount
+  );
+
   TResultGridExportedEvent = procedure(Sender: TObject; const AFileName: string) of object;
   TResultGridUpdateCellEvent = function(
     const ARowIndex, AColIndex: Integer;
@@ -128,6 +143,8 @@ type
     miRecMarkdown: TMenuItem;
     miSubMenuAll: TMenuItem;
     miCopyAllCsv: TMenuItem;
+    miCopyAsInClause: TMenuItem;
+    miCopySelectedInsert: TMenuItem;
     miAllInsert: TMenuItem;
     miAllUpdate: TMenuItem;
     miAllUpsert: TMenuItem;
@@ -136,8 +153,35 @@ type
     FFilteredRowIndices: array of Integer;
     FFilterActive: Boolean;
     FUpdatingFilterUI: Boolean;
+    edtFindColumn: TEdit;
+    miFindColumn: TMenuItem;
+    FUpdatingFindColUI: Boolean;
+    FMatchedColumnIndex: Integer;
     FNavigationEnabled: Boolean;
     btnGoToLastRow: TButton;
+    FShowSummaryFooter: Boolean;
+    FColAggKinds: array of TGridFooterAggKind;
+    FColAggTexts: array of string;
+    FColAggRawValues: array of string;
+    FFooterClickedCol: Integer;
+    pnlSummaryFooter: TPanel;
+    pbSummaryFooter: TPaintBox;
+    btnToggleSummaryFooter: TButton;
+    miToggleSummaryFooter: TMenuItem;
+    pmFooterAgg: TPopupMenu;
+    miAggSum: TMenuItem;
+    miAggAvg: TMenuItem;
+    miAggMin: TMenuItem;
+    miAggMax: TMenuItem;
+    miAggCount: TMenuItem;
+    miAggNone: TMenuItem;
+    miAggClearAll: TMenuItem;
+    miAggCopyValue: TMenuItem;
+    miEditDateTime: TMenuItem;
+    btnPickDateTime: TButton;
+    FPendingDatePickerClick: Boolean;
+    FPendingDatePickerCol: Integer;
+    FPendingDatePickerRow: Integer;
     FOnNeedMoreRows: TNotifyEvent;
     FOnRequestFetchAll: TNotifyEvent;
     FOnExportedCsv: TResultGridExportedEvent;
@@ -152,6 +196,16 @@ type
     procedure grdResultsSelection(Sender: TObject; aCol, aRow: Integer);
     procedure edtQuickFilterChange(Sender: TObject);
     procedure edtQuickFilterKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure edtFindColumnChange(Sender: TObject);
+    procedure edtFindColumnKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure edtFindColumnKeyPress(Sender: TObject; var Key: Char);
+    procedure miFindColumnClick(Sender: TObject);
+    function FindMatchingColumnIndex(
+      const ASearchText: string;
+      const ADirection: Integer;
+      const AFromCol: Integer
+    ): Integer;
+    procedure FocusColumnByIndex(const AColIndex: Integer; const AFocusGrid: Boolean);
     procedure btnClearFilterClick(Sender: TObject);
     procedure btnToggleInspectorClick(Sender: TObject);
     procedure btnToggleRecordViewClick(Sender: TObject);
@@ -170,6 +224,25 @@ type
     procedure miRecJsonClick(Sender: TObject);
     procedure miRecMarkdownClick(Sender: TObject);
     procedure miCopyAllCsvClick(Sender: TObject);
+    procedure miCopyAsInClauseClick(Sender: TObject);
+    procedure miCopySelectedInsertClick(Sender: TObject);
+    procedure btnToggleSummaryFooterClick(Sender: TObject);
+    procedure pbSummaryFooterPaint(Sender: TObject);
+    procedure pbSummaryFooterMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+    procedure miAggKindClick(Sender: TObject);
+    procedure miAggClearAllClick(Sender: TObject);
+    procedure miAggCopyValueClick(Sender: TObject);
+    procedure grdResultsHeaderSized(Sender: TObject; IsColumn: Boolean; Index: Integer);
+    procedure grdResultsResize(Sender: TObject);
+    function FooterColAtX(const AX: Integer): Integer;
+    function IsColumnAggregatable(const AColIndex: Integer): Boolean;
+    procedure SetShowSummaryFooter(const AVisible: Boolean);
+    procedure ComputeColumnAggregate(
+      const AColIndex: Integer;
+      const AKind: TGridFooterAggKind;
+      out ADisplayText, ARawText: string
+    );
+    procedure RecalculateSummaryFooter;
     procedure miAllInsertClick(Sender: TObject);
     procedure miAllUpdateClick(Sender: TObject);
     procedure miAllUpsertClick(Sender: TObject);
@@ -196,6 +269,12 @@ type
     procedure SetEmptyMessage(const AValue: string);
     procedure UpdateEditButtonsState;
     procedure CommitPendingCellEdit;
+    function GetColumnTemporalKind(const AColIndex: Integer): TGridTemporalKind;
+    function TryParseTemporalCellText(const AText: string; out ADateTime: TDateTime): Boolean;
+    procedure OpenDateTimePickerForCurrentCell;
+    procedure HandleDeferredOpenDateTimePicker(Data: PtrInt);
+    procedure grdResultsMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+    procedure miEditDateTimeClick(Sender: TObject);
     function GetGridCellText(const ACol, ARow: Integer): string;
     procedure CopySelectedCell;
     procedure CopySelectedRange;
@@ -204,6 +283,7 @@ type
     function EscapeCsvField(const AValue: string): string;
   public
     constructor Create(AOwner: TComponent); override;
+    destructor Destroy; override;
     procedure SetResult(
       const AResult: TQueryResult;
       const AResetSort: Boolean = True;
@@ -250,10 +330,22 @@ begin
   FHasPendingEdit := False;
   FFilterActive := False;
   FUpdatingFilterUI := False;
+  FUpdatingFindColUI := False;
+  FMatchedColumnIndex := -1;
+  FPendingDatePickerClick := False;
+  FPendingDatePickerCol := -1;
+  FPendingDatePickerRow := -1;
   FNavigationEnabled := True;
   FEmptyMessage := 'Nenhuma consulta executada.';
   EnsureExtendedControls;
   ApplyModernTheme(Self);
+end;
+
+destructor TQueryResultGridFrame.Destroy;
+begin
+  if Forms.Application <> nil then
+    Forms.Application.RemoveAsyncCalls(Self);
+  inherited Destroy;
 end;
 
 procedure TQueryResultGridFrame.EnsureExtendedControls;
@@ -399,7 +491,32 @@ begin
   grdRecordView.ColWidths[2] := 120;
 
   if grdResults <> nil then
+  begin
     grdResults.OnSelection := @grdResultsSelection;
+    grdResults.OnHeaderSized := @grdResultsHeaderSized;
+    grdResults.OnResize := @grdResultsResize;
+    grdResults.OnMouseUp := @grdResultsMouseUp;
+  end;
+
+  if pnlEditBar <> nil then
+  begin
+    btnPickDateTime := TButton.Create(Self);
+    btnPickDateTime.Parent := pnlEditBar;
+    btnPickDateTime.Left := 384;
+    btnPickDateTime.Top := 3;
+    btnPickDateTime.Width := 104;
+    btnPickDateTime.Height := 24;
+    btnPickDateTime.Caption := 'Data / Hora...';
+    btnPickDateTime.Hint := 'Selecionar data/hora no calendário para a célula atual (F2)';
+    btnPickDateTime.ShowHint := True;
+    btnPickDateTime.Enabled := False;
+    btnPickDateTime.OnClick := @miEditDateTimeClick;
+    if lblEditTable <> nil then
+    begin
+      lblEditTable.Left := 496;
+      lblEditTable.Width := Max(80, pnlEditBar.ClientWidth - 504);
+    end;
+  end;
 
   if pnlGridFooter <> nil then
   begin
@@ -409,8 +526,41 @@ begin
     if lblGridSummary <> nil then
       lblGridSummary.Layout := tlCenter;
 
+    edtFindColumn := TEdit.Create(Self);
+    edtFindColumn.Parent := pnlGridFooter;
+    edtFindColumn.Left := 8000;
+    edtFindColumn.Align := alRight;
+    edtFindColumn.Width := 170;
+    edtFindColumn.BorderSpacing.Top := 3;
+    edtFindColumn.BorderSpacing.Bottom := 3;
+    edtFindColumn.BorderSpacing.Left := 6;
+    edtFindColumn.BorderSpacing.Right := 4;
+    edtFindColumn.TextHint := 'Ir para coluna...';
+    edtFindColumn.Hint := 'Digite parte do nome da coluna para posicionar o cursor (↑/↓ próximo, Enter foca o grid, Esc limpa)';
+    edtFindColumn.ShowHint := True;
+    edtFindColumn.Enabled := False;
+    edtFindColumn.OnChange := @edtFindColumnChange;
+    edtFindColumn.OnKeyDown := @edtFindColumnKeyDown;
+    edtFindColumn.OnKeyPress := @edtFindColumnKeyPress;
+
+    btnToggleSummaryFooter := TButton.Create(Self);
+    btnToggleSummaryFooter.Parent := pnlGridFooter;
+    btnToggleSummaryFooter.Left := 9000;
+    btnToggleSummaryFooter.Align := alRight;
+    btnToggleSummaryFooter.AutoSize := True;
+    btnToggleSummaryFooter.Constraints.MinWidth := 86;
+    btnToggleSummaryFooter.BorderSpacing.Top := 2;
+    btnToggleSummaryFooter.BorderSpacing.Bottom := 2;
+    btnToggleSummaryFooter.BorderSpacing.Right := 4;
+    btnToggleSummaryFooter.BorderSpacing.Left := 4;
+    btnToggleSummaryFooter.Caption := 'Σ Totais';
+    btnToggleSummaryFooter.Hint := 'Exibir ou ocultar o rodapé de somas/totais por coluna (estilo IBExpert)';
+    btnToggleSummaryFooter.ShowHint := True;
+    btnToggleSummaryFooter.OnClick := @btnToggleSummaryFooterClick;
+
     btnGoToLastRow := TButton.Create(Self);
     btnGoToLastRow.Parent := pnlGridFooter;
+    btnGoToLastRow.Left := 10000;
     btnGoToLastRow.Align := alRight;
     btnGoToLastRow.AutoSize := True;
     btnGoToLastRow.Constraints.MinWidth := 125;
@@ -423,6 +573,85 @@ begin
     btnGoToLastRow.ShowHint := True;
     btnGoToLastRow.Enabled := False;
     btnGoToLastRow.OnClick := @btnGoToLastRowClick;
+  end;
+
+  if (pnlSummaryFooter = nil) and (pnlGridFooter <> nil) then
+  begin
+    pnlSummaryFooter := TPanel.Create(Self);
+    pnlSummaryFooter.Parent := Self;
+    pnlSummaryFooter.Align := alBottom;
+    pnlSummaryFooter.Height := 26;
+    pnlSummaryFooter.BevelOuter := bvNone;
+    pnlSummaryFooter.Color := $00EDF2F7;
+    pnlSummaryFooter.Visible := False;
+    pnlSummaryFooter.Top := pnlGridFooter.Top - 1;
+
+    pbSummaryFooter := TPaintBox.Create(Self);
+    pbSummaryFooter.Parent := pnlSummaryFooter;
+    pbSummaryFooter.Align := alClient;
+    pbSummaryFooter.ShowHint := True;
+    pbSummaryFooter.Hint := 'Clique em qualquer coluna para escolher Soma, Média, Mín, Máx ou Contagem';
+    pbSummaryFooter.OnPaint := @pbSummaryFooterPaint;
+    pbSummaryFooter.OnMouseDown := @pbSummaryFooterMouseDown;
+  end;
+
+  if pmFooterAgg = nil then
+  begin
+    pmFooterAgg := TPopupMenu.Create(Self);
+
+    miAggSum := TMenuItem.Create(pmFooterAgg);
+    miAggSum.Caption := 'Soma (SUM)';
+    miAggSum.Tag := Ord(gfaSum);
+    miAggSum.OnClick := @miAggKindClick;
+    pmFooterAgg.Items.Add(miAggSum);
+
+    miAggAvg := TMenuItem.Create(pmFooterAgg);
+    miAggAvg.Caption := 'Média (AVG)';
+    miAggAvg.Tag := Ord(gfaAvg);
+    miAggAvg.OnClick := @miAggKindClick;
+    pmFooterAgg.Items.Add(miAggAvg);
+
+    miAggMin := TMenuItem.Create(pmFooterAgg);
+    miAggMin.Caption := 'Mínimo (MIN)';
+    miAggMin.Tag := Ord(gfaMin);
+    miAggMin.OnClick := @miAggKindClick;
+    pmFooterAgg.Items.Add(miAggMin);
+
+    miAggMax := TMenuItem.Create(pmFooterAgg);
+    miAggMax.Caption := 'Máximo (MAX)';
+    miAggMax.Tag := Ord(gfaMax);
+    miAggMax.OnClick := @miAggKindClick;
+    pmFooterAgg.Items.Add(miAggMax);
+
+    miAggCount := TMenuItem.Create(pmFooterAgg);
+    miAggCount.Caption := 'Contagem (COUNT)';
+    miAggCount.Tag := Ord(gfaCount);
+    miAggCount.OnClick := @miAggKindClick;
+    pmFooterAgg.Items.Add(miAggCount);
+
+    SepItem := TMenuItem.Create(pmFooterAgg);
+    SepItem.Caption := '-';
+    pmFooterAgg.Items.Add(SepItem);
+
+    miAggNone := TMenuItem.Create(pmFooterAgg);
+    miAggNone.Caption := 'Nenhum (Limpar Coluna)';
+    miAggNone.Tag := Ord(gfaNone);
+    miAggNone.OnClick := @miAggKindClick;
+    pmFooterAgg.Items.Add(miAggNone);
+
+    miAggClearAll := TMenuItem.Create(pmFooterAgg);
+    miAggClearAll.Caption := 'Limpar Todas as Colunas';
+    miAggClearAll.OnClick := @miAggClearAllClick;
+    pmFooterAgg.Items.Add(miAggClearAll);
+
+    SepItem := TMenuItem.Create(pmFooterAgg);
+    SepItem.Caption := '-';
+    pmFooterAgg.Items.Add(SepItem);
+
+    miAggCopyValue := TMenuItem.Create(pmFooterAgg);
+    miAggCopyValue.Caption := 'Copiar Valor do Rodapé';
+    miAggCopyValue.OnClick := @miAggCopyValueClick;
+    pmFooterAgg.Items.Add(miAggCopyValue);
   end;
 
   if dlgSaveCsv <> nil then
@@ -443,6 +672,16 @@ begin
     miCopyRow.Caption := 'Copiar Registro Atual (TSV sem Cabeçalhos)';
     miCopyRowWithHeader.Caption := 'Copiar Registro Atual (TSV com Cabeçalhos)';
     miExportCsv.Caption := 'Exportar Consulta Inteira em Arquivo (CSV / SQL / JSON / MD / HTML)...';
+
+    miCopyAsInClause := TMenuItem.Create(pmGrid);
+    miCopyAsInClause.Caption := 'Copiar Seleção como IN (...)';
+    miCopyAsInClause.OnClick := @miCopyAsInClauseClick;
+    pmGrid.Items.Insert(pmGrid.Items.IndexOf(miCopySelection) + 1, miCopyAsInClause);
+
+    miCopySelectedInsert := TMenuItem.Create(pmGrid);
+    miCopySelectedInsert.Caption := 'Gerar INSERT das Linhas Selecionadas';
+    miCopySelectedInsert.OnClick := @miCopySelectedInsertClick;
+    pmGrid.Items.Insert(pmGrid.Items.IndexOf(miCopyAsInClause) + 1, miCopySelectedInsert);
 
     miSubMenuRecord := TMenuItem.Create(pmGrid);
     miSubMenuRecord.Caption := 'Gerar / Copiar do Registro Atual';
@@ -512,6 +751,11 @@ begin
     miAllMarkdown.OnClick := @miAllMarkdownClick;
     miSubMenuAll.Add(miAllMarkdown);
 
+    miToggleSummaryFooter := TMenuItem.Create(pmGrid);
+    miToggleSummaryFooter.Caption := 'Exibir Rodapé de Totais (Soma / Média / Mín / Máx)';
+    miToggleSummaryFooter.OnClick := @btnToggleSummaryFooterClick;
+    pmGrid.Items.Insert(pmGrid.Items.IndexOf(miGridSep2), miToggleSummaryFooter);
+
     SepItem := TMenuItem.Create(pmGrid);
     SepItem.Caption := '-';
     pmGrid.Items.Insert(pmGrid.Items.IndexOf(miGridSep2), SepItem);
@@ -536,10 +780,20 @@ begin
     miQuickSearch.OnClick := @miQuickSearchClick;
     pmGrid.Items.Insert(pmGrid.Items.IndexOf(miGridSep2), miQuickSearch);
 
+    miFindColumn := TMenuItem.Create(pmGrid);
+    miFindColumn.Caption := 'Ir para Coluna (Ctrl+G)...';
+    miFindColumn.OnClick := @miFindColumnClick;
+    pmGrid.Items.Insert(pmGrid.Items.IndexOf(miGridSep2), miFindColumn);
+
     miClearFilter := TMenuItem.Create(pmGrid);
     miClearFilter.Caption := 'Limpar Filtro Local';
     miClearFilter.OnClick := @miClearFilterClick;
     pmGrid.Items.Insert(pmGrid.Items.IndexOf(miGridSep2), miClearFilter);
+
+    miEditDateTime := TMenuItem.Create(pmGrid);
+    miEditDateTime.Caption := 'Selecionar Data / Hora (F2)...';
+    miEditDateTime.OnClick := @miEditDateTimeClick;
+    pmGrid.Items.Insert(pmGrid.Items.IndexOf(miSetNull) + 1, miEditDateTime);
   end;
 end;
 
@@ -581,6 +835,10 @@ begin
     btnDeleteRow.Enabled := HasValidRow;
   if btnSetNull <> nil then
     btnSetNull.Enabled := HasValidRow and (grdResults.Col >= 0) and (grdResults.Col < FResult.ColumnCount);
+  if btnPickDateTime <> nil then
+    btnPickDateTime.Enabled := HasValidRow and (grdResults.Col >= 0) and
+      (grdResults.Col < FResult.ColumnCount) and
+      (GetColumnTemporalKind(grdResults.Col) <> gtkNone);
 end;
 
 procedure TQueryResultGridFrame.SetEmptyMessage(const AValue: string);
@@ -601,6 +859,18 @@ begin
   FHasPendingEdit := False;
   FFilterActive := False;
   SetLength(FFilteredRowIndices, 0);
+  FMatchedColumnIndex := -1;
+  if edtFindColumn <> nil then
+  begin
+    FUpdatingFindColUI := True;
+    try
+      edtFindColumn.Text := '';
+      edtFindColumn.Color := clWindow;
+      edtFindColumn.Enabled := (FResult <> nil) and FResult.HasResultSet and (FResult.ColumnCount > 0);
+    finally
+      FUpdatingFindColUI := False;
+    end;
+  end;
   if edtQuickFilter <> nil then
   begin
     FUpdatingFilterUI := True;
@@ -622,6 +892,7 @@ begin
     grdResults.ColCount := 1;
     grdResults.RowCount := 1;
     grdResults.Invalidate;
+    RecalculateSummaryFooter;
     UpdateSummaryText;
     UpdateSidePanelContent;
     UpdateNavigationButtonsState;
@@ -631,9 +902,12 @@ begin
   grdResults.ColCount := FResult.ColumnCount;
   grdResults.RowCount := FResult.RowCount + 1;
   grdResults.FixedRows := 1;
+  if AResetSort or (Length(FColAggKinds) <> FResult.ColumnCount) then
+    SetLength(FColAggKinds, 0);
   if AAutoFit then
     AutoFitColumns;
   grdResults.Invalidate;
+  RecalculateSummaryFooter;
   UpdateSummaryText;
   UpdateSidePanelContent;
   UpdateNavigationButtonsState;
@@ -650,6 +924,7 @@ begin
     grdResults.RowCount := 1
   else
     grdResults.RowCount := Max(1, FResult.RowCount + 1);
+  RecalculateSummaryFooter;
   UpdateSummaryText;
   UpdateSidePanelContent;
   UpdateNavigationButtonsState;
@@ -764,6 +1039,8 @@ begin
       ColW := 320;
     grdResults.ColWidths[C] := ColW;
   end;
+  if FShowSummaryFooter and (pbSummaryFooter <> nil) then
+    pbSummaryFooter.Invalidate;
 end;
 
 function TQueryResultGridFrame.IsNearBottom(const AThreshold: Integer): Boolean;
@@ -845,6 +1122,8 @@ end;
 
 procedure TQueryResultGridFrame.grdResultsTopLeftChanged(Sender: TObject);
 begin
+  if FShowSummaryFooter and (pbSummaryFooter <> nil) then
+    pbSummaryFooter.Invalidate;
   if Assigned(FOnNeedMoreRows) and IsNearBottom(10) then
     FOnNeedMoreRows(Self);
 end;
@@ -879,8 +1158,8 @@ procedure TQueryResultGridFrame.grdResultsDrawCell(Sender: TObject; aCol, aRow: 
 var
   CellText: string;
   Row: TQueryRow;
-  TextRect: TRect;
-  IsCellSelected: Boolean;
+  TextRect, BtnRect: TRect;
+  IsCellSelected, ShowPickerBtn: Boolean;
   DataIdx: Integer;
 begin
   if (FResult = nil) or (not FResult.HasResultSet) or (FResult.ColumnCount = 0) then
@@ -894,7 +1173,14 @@ begin
     if aCol < FResult.ColumnCount then
     begin
       grdResults.Canvas.Font.Style := [fsBold];
-      grdResults.Canvas.Font.Color := clWindowText;
+      if (FMatchedColumnIndex >= 0) and (aCol = FMatchedColumnIndex) then
+      begin
+        grdResults.Canvas.Brush.Color := RGBToColor(219, 234, 254);
+        grdResults.Canvas.FillRect(aRect);
+        grdResults.Canvas.Font.Color := RGBToColor(30, 64, 175);
+      end
+      else
+        grdResults.Canvas.Font.Color := clWindowText;
       CellText := FResult.GetColumn(aCol).Name;
       if aCol = FSortCol then
       begin
@@ -936,7 +1222,32 @@ begin
         grdResults.Canvas.Font.Color := clWindowText;
       CellText := Row[aCol].AsText;
     end;
+
+    ShowPickerBtn := FEditable and (aCol = grdResults.Col) and (aRow = grdResults.Row) and
+      (GetColumnTemporalKind(aCol) <> gtkNone) and ((aRect.Right - aRect.Left) >= 44);
+    if ShowPickerBtn then
+    begin
+      BtnRect := Rect(aRect.Right - 20, aRect.Top + 1, aRect.Right - 1, aRect.Bottom - 1);
+      TextRect.Right := BtnRect.Left - 2;
+    end;
+
     grdResults.Canvas.TextRect(TextRect, TextRect.Left, TextRect.Top, CellText);
+
+    if ShowPickerBtn then
+    begin
+      grdResults.Canvas.Brush.Style := bsSolid;
+      grdResults.Canvas.Brush.Color := $00E8EDF4;
+      grdResults.Canvas.Pen.Color := $0094A3B8;
+      grdResults.Canvas.Rectangle(BtnRect);
+      grdResults.Canvas.Font.Style := [fsBold];
+      grdResults.Canvas.Font.Color := $001E293B;
+      grdResults.Canvas.TextRect(
+        BtnRect,
+        BtnRect.Left + Max(2, (BtnRect.Right - BtnRect.Left - grdResults.Canvas.TextWidth('...')) div 2),
+        BtnRect.Top + Max(0, (BtnRect.Bottom - BtnRect.Top - grdResults.Canvas.TextHeight('...')) div 2),
+        '...'
+      );
+    end;
   end;
 end;
 
@@ -1071,6 +1382,18 @@ begin
   begin
     Key := 0;
     miQuickSearchClick(nil);
+  end
+  else if (ssCtrl in Shift) and (Key = Ord('G')) then
+  begin
+    Key := 0;
+    miFindColumnClick(nil);
+  end
+  else if FEditable and (Key = VK_F2) and (Shift = []) and
+          (DataRowIndexForGridRow(grdResults.Row) >= 0) and
+          (GetColumnTemporalKind(grdResults.Col) <> gtkNone) then
+  begin
+    Key := 0;
+    OpenDateTimePickerForCurrentCell;
   end;
 end;
 
@@ -1079,8 +1402,32 @@ procedure TQueryResultGridFrame.grdResultsMouseDown(Sender: TObject; Button: TMo
 var
   ACol, ARow: Integer;
   Sel: TGridRect;
+  CellR: TRect;
   InSelection: Boolean;
 begin
+  if Button = mbLeft then
+  begin
+    FPendingDatePickerClick := False;
+    if FEditable and (FResult <> nil) and FResult.HasResultSet then
+    begin
+      grdResults.MouseToCell(X, Y, ACol, ARow);
+      if (ACol = grdResults.Col) and (ARow = grdResults.Row) and
+         (DataRowIndexForGridRow(ARow) >= 0) and
+         (GetColumnTemporalKind(ACol) <> gtkNone) then
+      begin
+        CellR := grdResults.CellRect(ACol, ARow);
+        if ((CellR.Right - CellR.Left) >= 44) and
+           (X >= CellR.Right - 20) and (X <= CellR.Right) then
+        begin
+          FPendingDatePickerClick := True;
+          FPendingDatePickerCol := ACol;
+          FPendingDatePickerRow := ARow;
+        end;
+      end;
+    end;
+    Exit;
+  end;
+
   if Button <> mbRight then
     Exit;
 
@@ -1111,6 +1458,10 @@ begin
 
   miCopyCell.Enabled := HasValidCell;
   miCopySelection.Enabled := HasRows;
+  if miCopyAsInClause <> nil then
+    miCopyAsInClause.Enabled := HasRows;
+  if miCopySelectedInsert <> nil then
+    miCopySelectedInsert.Enabled := HasRows;
   miCopyRow.Enabled := HasValidRow;
   miCopyRowWithHeader.Enabled := HasValidRow;
   if miSubMenuRecord <> nil then
@@ -1121,12 +1472,19 @@ begin
     ((grdResults.Col >= 0) and (grdResults.Col < FResult.ColumnCount)));
   if miInspectCell <> nil then
     miInspectCell.Enabled := HasValidCell;
+  if miToggleSummaryFooter <> nil then
+  begin
+    miToggleSummaryFooter.Enabled := HasGrid;
+    miToggleSummaryFooter.Checked := FShowSummaryFooter;
+  end;
   if miRecordView <> nil then
     miRecordView.Enabled := HasValidRow;
   if miFilterByCell <> nil then
     miFilterByCell.Enabled := HasValidCell;
   if miQuickSearch <> nil then
     miQuickSearch.Enabled := HasGrid;
+  if miFindColumn <> nil then
+    miFindColumn.Enabled := HasGrid;
   if miClearFilter <> nil then
     miClearFilter.Enabled := FFilterActive;
   miGridSep2.Visible := FExportEnabled;
@@ -1140,6 +1498,12 @@ begin
   miDeleteRow.Enabled := FEditable and HasValidRow;
   miSetNull.Visible := FEditable;
   miSetNull.Enabled := FEditable and HasValidCell;
+  if miEditDateTime <> nil then
+  begin
+    miEditDateTime.Visible := FEditable;
+    miEditDateTime.Enabled := FEditable and HasValidCell and
+      (GetColumnTemporalKind(grdResults.Col) <> gtkNone);
+  end;
 
   if Assigned(FOnBeforePopup) then
     FOnBeforePopup(Self, pmGrid, DataRowIndexForGridRow(grdResults.Row));
@@ -1199,6 +1563,7 @@ begin
   begin
     FResult.UpdateCell(FPendingEditRow, FPendingEditCol, False, FPendingEditValue);
     grdResults.Invalidate;
+    RecalculateSummaryFooter;
     Exit;
   end;
 
@@ -1208,6 +1573,7 @@ begin
     begin
       FResult.UpdateCell(FPendingEditRow, FPendingEditCol, False, FPendingEditValue);
       grdResults.Invalidate;
+      RecalculateSummaryFooter;
     end
     else
       MessageDlg('Erro ao Atualizar Célula', Err, mtError, [mbOK], 0);
@@ -1318,6 +1684,7 @@ begin
   begin
     FResult.UpdateCell(RowIdx, ColIdx, True, '');
     grdResults.Invalidate;
+    RecalculateSummaryFooter;
     Exit;
   end;
 
@@ -1328,6 +1695,7 @@ begin
     begin
       FResult.UpdateCell(RowIdx, ColIdx, True, '');
       grdResults.Invalidate;
+      RecalculateSummaryFooter;
     end
     else
       MessageDlg('Erro ao Definir NULL', Err, mtError, [mbOK], 0);
@@ -1535,6 +1903,7 @@ begin
     FFilterActive := False;
     SetLength(FFilteredRowIndices, 0);
     grdResults.RowCount := 1;
+    RecalculateSummaryFooter;
     UpdateSummaryText;
     UpdateSidePanelContent;
     UpdateNavigationButtonsState;
@@ -1553,6 +1922,7 @@ begin
     grdResults.RowCount := Max(1, FResult.RowCount + 1);
     grdResults.FixedRows := 1;
     grdResults.Invalidate;
+    RecalculateSummaryFooter;
     UpdateSummaryText;
     UpdateSidePanelContent;
     UpdateEditButtonsState;
@@ -1599,6 +1969,7 @@ begin
   grdResults.RowCount := Max(1, MatchCount + 1);
   grdResults.FixedRows := 1;
   grdResults.Invalidate;
+  RecalculateSummaryFooter;
   UpdateSummaryText;
   UpdateSidePanelContent;
   UpdateEditButtonsState;
@@ -1785,6 +2156,12 @@ end;
 
 procedure TQueryResultGridFrame.grdResultsSelection(Sender: TObject; aCol, aRow: Integer);
 begin
+  if (FMatchedColumnIndex >= 0) and (aCol <> FMatchedColumnIndex) and
+     ((edtFindColumn = nil) or (not edtFindColumn.Focused)) then
+  begin
+    FMatchedColumnIndex := -1;
+    grdResults.Invalidate;
+  end;
   UpdateEditButtonsState;
   UpdateSidePanelContent;
   UpdateSummaryText;
@@ -2448,6 +2825,1035 @@ begin
   Indices := CollectAllQueryRowIndices;
   if Length(Indices) > 0 then
     Clipboard.AsText := BuildMarkdownForRows(Indices);
+end;
+
+procedure TQueryResultGridFrame.miCopyAsInClauseClick(Sender: TObject);
+var
+  Sel: TGridRect;
+  MinR, MaxR, MinC, MaxC, R, C, DataIdx, I: Integer;
+  Row: TQueryRow;
+  ValSql, Joined: string;
+  Values, Seen: TStringList;
+begin
+  if (FResult = nil) or (not FResult.HasResultSet) or (VisibleDataRowCount = 0) then
+    Exit;
+
+  Sel := grdResults.Selection;
+  MinR := Max(1, Min(Sel.Top, Sel.Bottom));
+  MaxR := Min(VisibleDataRowCount, Max(Sel.Top, Sel.Bottom));
+  MinC := Max(0, Min(Sel.Left, Sel.Right));
+  MaxC := Min(FResult.ColumnCount - 1, Max(Sel.Left, Sel.Right));
+  if (MinR > MaxR) or (MinC > MaxC) then
+    Exit;
+
+  Values := TStringList.Create;
+  Seen := TStringList.Create;
+  try
+    Seen.CaseSensitive := False;
+    Seen.Sorted := True;
+    for R := MinR to MaxR do
+    begin
+      DataIdx := DataRowIndexForGridRow(R);
+      if (DataIdx < 0) or (DataIdx >= FResult.RowCount) then
+        Continue;
+      Row := FResult.GetRow(DataIdx);
+      for C := MinC to MaxC do
+      begin
+        if (C < Length(Row)) and (not Row[C].IsNull) then
+        begin
+          ValSql := FormatCellSqlValue(C, Row);
+          if Seen.IndexOf(ValSql) < 0 then
+          begin
+            Seen.Add(ValSql);
+            Values.Add(ValSql);
+          end;
+        end;
+      end;
+    end;
+
+    if Values.Count = 0 then
+      Exit;
+
+    Joined := '';
+    for I := 0 to Values.Count - 1 do
+    begin
+      if I > 0 then
+        Joined := Joined + ', ';
+      Joined := Joined + Values[I];
+    end;
+    Clipboard.AsText := 'IN (' + Joined + ')';
+  finally
+    Seen.Free;
+    Values.Free;
+  end;
+end;
+
+procedure TQueryResultGridFrame.miCopySelectedInsertClick(Sender: TObject);
+var
+  Sel: TGridRect;
+  Indices: TIntegerDynArray;
+begin
+  if (FResult = nil) or (not FResult.HasResultSet) or (VisibleDataRowCount = 0) then
+    Exit;
+
+  Sel := grdResults.Selection;
+  if Sel.Top = Sel.Bottom then
+    Indices := CollectSingleRecordIndex
+  else
+    Indices := CollectTargetDataRowIndices(False);
+
+  if Length(Indices) > 0 then
+    Clipboard.AsText := BuildInsertSqlForRows(Indices);
+end;
+
+function TryParseGridFloat(const AStr: string; out AVal: Double): Boolean;
+var
+  S, NormStr: string;
+  DotPos, CommaPos: Integer;
+  InvFmt: TFormatSettings;
+begin
+  S := Trim(AStr);
+  if S = '' then
+    Exit(False);
+  InvFmt := DefaultFormatSettings;
+  InvFmt.DecimalSeparator := '.';
+  DotPos := Pos('.', S);
+  CommaPos := Pos(',', S);
+  if (CommaPos > 0) and (DotPos = 0) then
+    NormStr := StringReplace(S, ',', '.', [rfReplaceAll])
+  else if (CommaPos > 0) and (DotPos > 0) then
+  begin
+    if CommaPos > DotPos then
+      NormStr := StringReplace(StringReplace(S, '.', '', [rfReplaceAll]), ',', '.', [rfReplaceAll])
+    else
+      NormStr := StringReplace(S, ',', '', [rfReplaceAll]);
+  end
+  else
+    NormStr := S;
+  Result := TryStrToFloat(NormStr, AVal, InvFmt);
+end;
+
+procedure TQueryResultGridFrame.SetShowSummaryFooter(const AVisible: Boolean);
+begin
+  FShowSummaryFooter := AVisible;
+  if (pnlSummaryFooter <> nil) and (pnlGridFooter <> nil) then
+  begin
+    pnlSummaryFooter.Visible := FShowSummaryFooter;
+    if FShowSummaryFooter then
+      pnlSummaryFooter.Top := pnlGridFooter.Top - 1;
+  end;
+  if btnToggleSummaryFooter <> nil then
+  begin
+    if FShowSummaryFooter then
+    begin
+      btnToggleSummaryFooter.Caption := 'Σ Totais ✓';
+      btnToggleSummaryFooter.Font.Style := [fsBold];
+    end
+    else
+    begin
+      btnToggleSummaryFooter.Caption := 'Σ Totais';
+      btnToggleSummaryFooter.Font.Style := [];
+    end;
+  end;
+  if miToggleSummaryFooter <> nil then
+    miToggleSummaryFooter.Checked := FShowSummaryFooter;
+  if FShowSummaryFooter then
+    RecalculateSummaryFooter;
+end;
+
+procedure TQueryResultGridFrame.btnToggleSummaryFooterClick(Sender: TObject);
+begin
+  SetShowSummaryFooter(not FShowSummaryFooter);
+end;
+
+procedure TQueryResultGridFrame.grdResultsHeaderSized(Sender: TObject; IsColumn: Boolean; Index: Integer);
+begin
+  if FShowSummaryFooter and (pbSummaryFooter <> nil) then
+    pbSummaryFooter.Invalidate;
+end;
+
+procedure TQueryResultGridFrame.grdResultsResize(Sender: TObject);
+begin
+  if FShowSummaryFooter and (pbSummaryFooter <> nil) then
+    pbSummaryFooter.Invalidate;
+end;
+
+procedure TQueryResultGridFrame.ComputeColumnAggregate(
+  const AColIndex: Integer;
+  const AKind: TGridFooterAggKind;
+  out ADisplayText, ARawText: string
+);
+var
+  R, DataIdx, VisCount, NonNullCount, NumCount: Integer;
+  Row: TQueryRow;
+  ValStr, MinText, MaxText: string;
+  CurNum, SumVal, MinNum, MaxNum: Double;
+  AllNumeric: Boolean;
+begin
+  ADisplayText := '';
+  ARawText := '';
+  if (AKind = gfaNone) or (FResult = nil) or (not FResult.HasResultSet) or
+     (AColIndex < 0) or (AColIndex >= FResult.ColumnCount) then
+    Exit;
+
+  VisCount := VisibleDataRowCount;
+  NonNullCount := 0;
+  NumCount := 0;
+  SumVal := 0;
+  MinNum := 0;
+  MaxNum := 0;
+  MinText := '';
+  MaxText := '';
+  AllNumeric := True;
+
+  for R := 0 to VisCount - 1 do
+  begin
+    if FFilterActive then
+      DataIdx := FFilteredRowIndices[R]
+    else
+      DataIdx := R;
+    if (DataIdx < 0) or (DataIdx >= FResult.RowCount) then
+      Continue;
+    Row := FResult.GetRow(DataIdx);
+    if (AColIndex >= Length(Row)) or Row[AColIndex].IsNull then
+      Continue;
+
+    Inc(NonNullCount);
+    ValStr := Row[AColIndex].AsText;
+
+    if TryParseGridFloat(ValStr, CurNum) then
+    begin
+      if NumCount = 0 then
+      begin
+        MinNum := CurNum;
+        MaxNum := CurNum;
+      end
+      else
+      begin
+        if CurNum < MinNum then
+          MinNum := CurNum;
+        if CurNum > MaxNum then
+          MaxNum := CurNum;
+      end;
+      SumVal := SumVal + CurNum;
+      Inc(NumCount);
+    end
+    else
+      AllNumeric := False;
+
+    if NonNullCount = 1 then
+    begin
+      MinText := ValStr;
+      MaxText := ValStr;
+    end
+    else
+    begin
+      if CompareText(ValStr, MinText) < 0 then
+        MinText := ValStr;
+      if CompareText(ValStr, MaxText) > 0 then
+        MaxText := ValStr;
+    end;
+  end;
+
+  case AKind of
+    gfaCount:
+      begin
+        ARawText := IntToStr(NonNullCount);
+        ADisplayText := 'Cnt: ' + ARawText;
+      end;
+    gfaSum:
+      if NumCount > 0 then
+      begin
+        ARawText := FormatFloat('#,##0.####', SumVal);
+        ADisplayText := 'Σ ' + ARawText;
+      end
+      else
+        ADisplayText := 'Σ -';
+    gfaAvg:
+      if NumCount > 0 then
+      begin
+        ARawText := FormatFloat('#,##0.####', SumVal / NumCount);
+        ADisplayText := 'Ø ' + ARawText;
+      end
+      else
+        ADisplayText := 'Ø -';
+    gfaMin:
+      if NonNullCount = 0 then
+        ADisplayText := 'Mín: -'
+      else if AllNumeric and (NumCount > 0) then
+      begin
+        ARawText := FormatFloat('#,##0.####', MinNum);
+        ADisplayText := 'Mín: ' + ARawText;
+      end
+      else
+      begin
+        ARawText := MinText;
+        ADisplayText := 'Mín: ' + MinText;
+      end;
+    gfaMax:
+      if NonNullCount = 0 then
+        ADisplayText := 'Máx: -'
+      else if AllNumeric and (NumCount > 0) then
+      begin
+        ARawText := FormatFloat('#,##0.####', MaxNum);
+        ADisplayText := 'Máx: ' + ARawText;
+      end
+      else
+      begin
+        ARawText := MaxText;
+        ADisplayText := 'Máx: ' + MaxText;
+      end;
+  end;
+end;
+
+procedure TQueryResultGridFrame.RecalculateSummaryFooter;
+var
+  ColCnt, OldLen, C: Integer;
+begin
+  if (FResult = nil) or (not FResult.HasResultSet) or (FResult.ColumnCount = 0) then
+  begin
+    SetLength(FColAggKinds, 0);
+    SetLength(FColAggTexts, 0);
+    SetLength(FColAggRawValues, 0);
+    if pbSummaryFooter <> nil then
+      pbSummaryFooter.Invalidate;
+    Exit;
+  end;
+
+  ColCnt := FResult.ColumnCount;
+  OldLen := Length(FColAggKinds);
+  if OldLen <> ColCnt then
+  begin
+    SetLength(FColAggKinds, ColCnt);
+    for C := OldLen to ColCnt - 1 do
+      FColAggKinds[C] := gfaNone;
+  end;
+  SetLength(FColAggTexts, ColCnt);
+  SetLength(FColAggRawValues, ColCnt);
+
+  if FShowSummaryFooter then
+  begin
+    for C := 0 to ColCnt - 1 do
+    begin
+      if not IsColumnAggregatable(C) then
+        FColAggKinds[C] := gfaNone;
+      if FColAggKinds[C] <> gfaNone then
+        ComputeColumnAggregate(C, FColAggKinds[C], FColAggTexts[C], FColAggRawValues[C])
+      else
+      begin
+        FColAggTexts[C] := '';
+        FColAggRawValues[C] := '';
+      end;
+    end;
+  end
+  else
+  begin
+    for C := 0 to ColCnt - 1 do
+    begin
+      if not IsColumnAggregatable(C) then
+        FColAggKinds[C] := gfaNone;
+    end;
+  end;
+
+  if pbSummaryFooter <> nil then
+    pbSummaryFooter.Invalidate;
+end;
+
+function TQueryResultGridFrame.IsColumnAggregatable(const AColIndex: Integer): Boolean;
+var
+  T: string;
+begin
+  Result := False;
+  if (FResult = nil) or (not FResult.HasResultSet) or
+     (AColIndex < 0) or (AColIndex >= FResult.ColumnCount) then
+    Exit;
+
+  T := UpperCase(Trim(FResult.GetColumn(AColIndex).DataTypeName));
+  Result :=
+    (Pos('INT', T) > 0) or
+    (Pos('FLOAT', T) > 0) or
+    (Pos('DOUBLE', T) > 0) or
+    (Pos('SINGLE', T) > 0) or
+    (Pos('EXTENDED', T) > 0) or
+    (Pos('REAL', T) > 0) or
+    (Pos('DEC', T) > 0) or
+    (Pos('NUM', T) > 0) or
+    (Pos('BCD', T) > 0) or
+    (Pos('CURR', T) > 0) or
+    (Pos('MONEY', T) > 0) or
+    (Pos('WORD', T) > 0) or
+    (T = 'BYTE') or
+    (T = 'AUTOINC');
+end;
+
+function TQueryResultGridFrame.FooterColAtX(const AX: Integer): Integer;
+var
+  C: Integer;
+  CellR: TRect;
+begin
+  Result := -1;
+  if (grdResults = nil) or (FResult = nil) or (not FResult.HasResultSet) then
+    Exit;
+  for C := grdResults.LeftCol to grdResults.ColCount - 1 do
+  begin
+    CellR := grdResults.CellRect(C, 0);
+    if (CellR.Right > CellR.Left) and (AX >= CellR.Left) and (AX <= CellR.Right) then
+      Exit(C);
+  end;
+end;
+
+procedure TQueryResultGridFrame.pbSummaryFooterPaint(Sender: TObject);
+var
+  C, TextW, TextX, TextY: Integer;
+  CellR, DrawR: TRect;
+  Txt: string;
+begin
+  if pbSummaryFooter = nil then
+    Exit;
+
+  with pbSummaryFooter.Canvas do
+  begin
+    Brush.Style := bsSolid;
+    Brush.Color := $00EDF2F7;
+    FillRect(pbSummaryFooter.ClientRect);
+
+    Pen.Color := $0094A3B8;
+    MoveTo(0, 0);
+    LineTo(pbSummaryFooter.Width, 0);
+
+    if (grdResults = nil) or (FResult = nil) or (not FResult.HasResultSet) or
+       (grdResults.ColCount <= 0) then
+      Exit;
+
+    for C := grdResults.LeftCol to grdResults.ColCount - 1 do
+    begin
+      CellR := grdResults.CellRect(C, 0);
+      if CellR.Right <= CellR.Left then
+        Continue;
+      if CellR.Left > pbSummaryFooter.Width then
+        Break;
+
+      DrawR := Rect(CellR.Left, 1, CellR.Right, pbSummaryFooter.Height);
+      if not IsColumnAggregatable(C) then
+        Txt := ''
+      else if (C < Length(FColAggKinds)) and (FColAggKinds[C] <> gfaNone) then
+      begin
+        Brush.Style := bsSolid;
+        Brush.Color := $00E6F4EA;
+        FillRect(DrawR);
+        Txt := FColAggTexts[C];
+        Font.Style := [fsBold];
+        Font.Color := $0014532D;
+      end
+      else
+      begin
+        Txt := 'Σ ▾';
+        Font.Style := [];
+        Font.Color := $0094A3B8;
+      end;
+
+      Pen.Color := $00CBD5E1;
+      MoveTo(CellR.Right, 1);
+      LineTo(CellR.Right, pbSummaryFooter.Height);
+
+      if Txt <> '' then
+      begin
+        Brush.Style := bsClear;
+        TextW := TextWidth(Txt);
+        TextY := 1 + (pbSummaryFooter.Height - 1 - TextHeight(Txt)) div 2;
+        if TextW + 8 <= (DrawR.Right - DrawR.Left) then
+          TextX := DrawR.Right - TextW - 5
+        else
+          TextX := DrawR.Left + 4;
+        TextRect(DrawR, TextX, TextY, Txt);
+      end;
+    end;
+  end;
+end;
+
+procedure TQueryResultGridFrame.pbSummaryFooterMouseDown(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X, Y: Integer);
+var
+  Col: Integer;
+  Kind: TGridFooterAggKind;
+begin
+  if not (Button in [mbLeft, mbRight]) then
+    Exit;
+  Col := FooterColAtX(X);
+  if (Col < 0) or (Col >= Length(FColAggKinds)) or (pmFooterAgg = nil) or
+     (not IsColumnAggregatable(Col)) then
+    Exit;
+
+  FFooterClickedCol := Col;
+  Kind := FColAggKinds[Col];
+  miAggSum.Checked := (Kind = gfaSum);
+  miAggAvg.Checked := (Kind = gfaAvg);
+  miAggMin.Checked := (Kind = gfaMin);
+  miAggMax.Checked := (Kind = gfaMax);
+  miAggCount.Checked := (Kind = gfaCount);
+  miAggNone.Checked := (Kind = gfaNone);
+  miAggCopyValue.Enabled := (Col < Length(FColAggRawValues)) and (FColAggRawValues[Col] <> '');
+  pmFooterAgg.PopUp(Mouse.CursorPos.X, Mouse.CursorPos.Y);
+end;
+
+procedure TQueryResultGridFrame.miAggKindClick(Sender: TObject);
+begin
+  if (not (Sender is TMenuItem)) or (FFooterClickedCol < 0) or
+     (FFooterClickedCol >= Length(FColAggKinds)) or
+     (not IsColumnAggregatable(FFooterClickedCol)) then
+    Exit;
+  FColAggKinds[FFooterClickedCol] := TGridFooterAggKind(TMenuItem(Sender).Tag);
+  RecalculateSummaryFooter;
+end;
+
+procedure TQueryResultGridFrame.miAggClearAllClick(Sender: TObject);
+var
+  C: Integer;
+begin
+  for C := 0 to High(FColAggKinds) do
+    FColAggKinds[C] := gfaNone;
+  RecalculateSummaryFooter;
+end;
+
+procedure TQueryResultGridFrame.miAggCopyValueClick(Sender: TObject);
+begin
+  if (FFooterClickedCol >= 0) and (FFooterClickedCol < Length(FColAggRawValues)) and
+     (FColAggRawValues[FFooterClickedCol] <> '') then
+    Clipboard.AsText := FColAggRawValues[FFooterClickedCol];
+end;
+
+function TQueryResultGridFrame.FindMatchingColumnIndex(
+  const ASearchText: string;
+  const ADirection: Integer;
+  const AFromCol: Integer
+): Integer;
+var
+  Needle, ColLower: string;
+  I, C, ColCount, StartCol, Step, PrefixMatch, SubMatch: Integer;
+begin
+  Result := -1;
+  Needle := LowerCase(Trim(ASearchText));
+  if (Needle = '') or (FResult = nil) or (not FResult.HasResultSet) or (FResult.ColumnCount = 0) then
+    Exit;
+
+  ColCount := FResult.ColumnCount;
+  if ADirection = 0 then
+  begin
+    PrefixMatch := -1;
+    SubMatch := -1;
+    for C := 0 to ColCount - 1 do
+    begin
+      ColLower := LowerCase(FResult.GetColumn(C).Name);
+      if ColLower = Needle then
+        Exit(C);
+      if (PrefixMatch < 0) and (Copy(ColLower, 1, Length(Needle)) = Needle) then
+        PrefixMatch := C
+      else if (SubMatch < 0) and (Pos(Needle, ColLower) > 0) then
+        SubMatch := C;
+    end;
+    if PrefixMatch >= 0 then
+      Result := PrefixMatch
+    else
+      Result := SubMatch;
+    Exit;
+  end;
+
+  Step := IfThen(ADirection > 0, 1, -1);
+  if (AFromCol >= 0) and (AFromCol < ColCount) then
+    StartCol := AFromCol
+  else
+    StartCol := IfThen(Step > 0, -1, 0);
+
+  for I := 1 to ColCount do
+  begin
+    C := ((StartCol + I * Step) mod ColCount + ColCount) mod ColCount;
+    ColLower := LowerCase(FResult.GetColumn(C).Name);
+    if Pos(Needle, ColLower) > 0 then
+      Exit(C);
+  end;
+end;
+
+procedure TQueryResultGridFrame.FocusColumnByIndex(const AColIndex: Integer; const AFocusGrid: Boolean);
+var
+  ColRect: TRect;
+begin
+  if (FResult = nil) or (not FResult.HasResultSet) or
+     (AColIndex < 0) or (AColIndex >= FResult.ColumnCount) or
+     (AColIndex >= grdResults.ColCount) then
+    Exit;
+
+  if grdResults.EditorMode then
+    grdResults.EditorMode := False;
+  if FHasPendingEdit then
+    CommitPendingCellEdit;
+
+  if (grdResults.RowCount > 1) and (grdResults.Row < 1) then
+    grdResults.Row := 1;
+
+  FMatchedColumnIndex := AColIndex;
+  grdResults.Col := AColIndex;
+
+  ColRect := grdResults.CellRect(AColIndex, 0);
+  if (ColRect.Right <= ColRect.Left) or
+     (ColRect.Left < 0) or
+     (ColRect.Right > grdResults.ClientWidth) then
+    grdResults.LeftCol := Max(grdResults.FixedCols, AColIndex);
+
+  grdResults.Invalidate;
+  if FShowSummaryFooter and (pbSummaryFooter <> nil) then
+    pbSummaryFooter.Invalidate;
+  UpdateEditButtonsState;
+  UpdateSidePanelContent;
+  UpdateSummaryText;
+
+  if AFocusGrid and grdResults.CanFocus then
+    grdResults.SetFocus;
+end;
+
+procedure TQueryResultGridFrame.edtFindColumnChange(Sender: TObject);
+var
+  MatchCol: Integer;
+begin
+  if FUpdatingFindColUI or (edtFindColumn = nil) then
+    Exit;
+
+  if Trim(edtFindColumn.Text) = '' then
+  begin
+    FMatchedColumnIndex := -1;
+    edtFindColumn.Color := clWindow;
+    grdResults.Invalidate;
+    Exit;
+  end;
+
+  MatchCol := FindMatchingColumnIndex(edtFindColumn.Text, 0, grdResults.Col);
+  if MatchCol >= 0 then
+  begin
+    edtFindColumn.Color := clWindow;
+    FocusColumnByIndex(MatchCol, False);
+  end
+  else
+  begin
+    FMatchedColumnIndex := -1;
+    edtFindColumn.Color := TColor($00E6E6FF);
+    grdResults.Invalidate;
+  end;
+end;
+
+procedure TQueryResultGridFrame.edtFindColumnKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+var
+  MatchCol, StartCol: Integer;
+begin
+  if edtFindColumn = nil then
+    Exit;
+
+  if Key = VK_RETURN then
+  begin
+    Key := 0;
+    MatchCol := FMatchedColumnIndex;
+    if MatchCol < 0 then
+      MatchCol := FindMatchingColumnIndex(edtFindColumn.Text, 0, grdResults.Col);
+    if MatchCol >= 0 then
+      FocusColumnByIndex(MatchCol, True)
+    else if grdResults.CanFocus then
+      grdResults.SetFocus;
+  end
+  else if Key = VK_ESCAPE then
+  begin
+    Key := 0;
+    FUpdatingFindColUI := True;
+    try
+      edtFindColumn.Text := '';
+      edtFindColumn.Color := clWindow;
+    finally
+      FUpdatingFindColUI := False;
+    end;
+    FMatchedColumnIndex := -1;
+    grdResults.Invalidate;
+    if grdResults.CanFocus then
+      grdResults.SetFocus;
+  end
+  else if (Key = VK_DOWN) or ((Key = VK_F3) and not (ssShift in Shift)) then
+  begin
+    Key := 0;
+    StartCol := IfThen(FMatchedColumnIndex >= 0, FMatchedColumnIndex, grdResults.Col);
+    MatchCol := FindMatchingColumnIndex(edtFindColumn.Text, 1, StartCol);
+    if MatchCol >= 0 then
+    begin
+      edtFindColumn.Color := clWindow;
+      FocusColumnByIndex(MatchCol, False);
+    end;
+  end
+  else if (Key = VK_UP) or ((Key = VK_F3) and (ssShift in Shift)) then
+  begin
+    Key := 0;
+    StartCol := IfThen(FMatchedColumnIndex >= 0, FMatchedColumnIndex, grdResults.Col);
+    MatchCol := FindMatchingColumnIndex(edtFindColumn.Text, -1, StartCol);
+    if MatchCol >= 0 then
+    begin
+      edtFindColumn.Color := clWindow;
+      FocusColumnByIndex(MatchCol, False);
+    end;
+  end;
+end;
+
+procedure TQueryResultGridFrame.edtFindColumnKeyPress(Sender: TObject; var Key: Char);
+begin
+  if Key in [#13, #27] then
+    Key := #0;
+end;
+
+procedure TQueryResultGridFrame.miFindColumnClick(Sender: TObject);
+begin
+  if (edtFindColumn <> nil) and edtFindColumn.Enabled and edtFindColumn.CanFocus then
+  begin
+    edtFindColumn.SetFocus;
+    edtFindColumn.SelectAll;
+  end;
+end;
+
+function TQueryResultGridFrame.GetColumnTemporalKind(const AColIndex: Integer): TGridTemporalKind;
+var
+  T: string;
+begin
+  Result := gtkNone;
+  if (FResult = nil) or (not FResult.HasResultSet) or
+     (AColIndex < 0) or (AColIndex >= FResult.ColumnCount) then
+    Exit;
+
+  T := UpperCase(Trim(FResult.GetColumn(AColIndex).DataTypeName));
+  if (Pos('TIMESTAMP', T) > 0) or (Pos('DATETIME', T) > 0) then
+    Result := gtkTimeStamp
+  else if Pos('DATE', T) > 0 then
+    Result := gtkDate;
+end;
+
+function TQueryResultGridFrame.TryParseTemporalCellText(const AText: string; out ADateTime: TDateTime): Boolean;
+var
+  S, DatePart, TimePart: string;
+  SpacePos: Integer;
+  Y, M, D, H, N, Sec: Word;
+  TimeVal: TDateTime;
+  FS: TFormatSettings;
+
+  function TryParseYmd(const ADateStr: string; out AY, AM, AD: Word): Boolean;
+  var
+    P1, P2: Integer;
+  begin
+    Result := False;
+    if (Length(ADateStr) >= 10) and (ADateStr[5] = '-') and (ADateStr[8] = '-') then
+    begin
+      AY := StrToIntDef(Copy(ADateStr, 1, 4), 0);
+      AM := StrToIntDef(Copy(ADateStr, 6, 2), 0);
+      AD := StrToIntDef(Copy(ADateStr, 9, 2), 0);
+      Result := (AY >= 1) and (AM >= 1) and (AM <= 12) and (AD >= 1) and (AD <= 31);
+      Exit;
+    end;
+    P1 := Pos('/', ADateStr);
+    P2 := Pos('/', Copy(ADateStr, P1 + 1, MaxInt));
+    if (P1 >= 2) and (P2 >= 2) then
+    begin
+      AD := StrToIntDef(Copy(ADateStr, 1, P1 - 1), 0);
+      AM := StrToIntDef(Copy(ADateStr, P1 + 1, P2 - 1), 0);
+      AY := StrToIntDef(Copy(ADateStr, P1 + P2 + 1, 4), 0);
+      Result := (AY >= 1) and (AM >= 1) and (AM <= 12) and (AD >= 1) and (AD <= 31);
+    end;
+  end;
+
+begin
+  Result := False;
+  ADateTime := Now;
+  S := Trim(AText);
+  if S = '' then
+    Exit;
+
+  SpacePos := Pos(' ', S);
+  if SpacePos = 0 then
+    SpacePos := Pos('T', S);
+  if SpacePos > 0 then
+  begin
+    DatePart := Copy(S, 1, SpacePos - 1);
+    TimePart := Trim(Copy(S, SpacePos + 1, MaxInt));
+  end
+  else
+  begin
+    DatePart := S;
+    TimePart := '';
+  end;
+
+  if TryParseYmd(DatePart, Y, M, D) then
+  begin
+    try
+      ADateTime := EncodeDate(Y, M, D);
+      if TimePart <> '' then
+      begin
+        H := StrToIntDef(Copy(TimePart, 1, 2), 0);
+        N := StrToIntDef(Copy(TimePart, 4, 2), 0);
+        Sec := StrToIntDef(Copy(TimePart, 7, 2), 0);
+        if (H <= 23) and (N <= 59) and (Sec <= 59) then
+          ADateTime := ADateTime + EncodeTime(H, N, Sec, 0)
+        else if TryStrToTime(TimePart, TimeVal) then
+          ADateTime := ADateTime + Frac(TimeVal);
+      end;
+      Exit(True);
+    except
+    end;
+  end;
+
+  FS := DefaultFormatSettings;
+  if TryStrToDateTime(S, ADateTime, FS) or TryStrToDate(S, ADateTime, FS) then
+    Exit(True);
+end;
+
+procedure TQueryResultGridFrame.OpenDateTimePickerForCurrentCell;
+var
+  RowIdx, ColIdx: Integer;
+  Kind: TGridTemporalKind;
+  OldRow: TQueryRow;
+  InitialDT, ChosenDT: TDateTime;
+  FormattedVal, Err: string;
+  Dlg: TForm;
+  Cal: TCalendar;
+  PnlTime, PnlBtns: TPanel;
+  LblTime, LblColon1, LblColon2: TLabel;
+  SpnHour, SpnMin, SpnSec: TSpinEdit;
+  BtnToday, BtnNull, BtnCancel, BtnOk: TButton;
+  DlgRes: TModalResult;
+begin
+  RowIdx := DataRowIndexForGridRow(grdResults.Row);
+  ColIdx := grdResults.Col;
+  if (not FEditable) or (FResult = nil) or (RowIdx < 0) or (RowIdx >= FResult.RowCount) or
+     (ColIdx < 0) or (ColIdx >= FResult.ColumnCount) then
+    Exit;
+
+  Kind := GetColumnTemporalKind(ColIdx);
+  if Kind = gtkNone then
+    Exit;
+
+  if grdResults.EditorMode then
+    grdResults.EditorMode := False;
+  if GetCaptureControl = grdResults then
+    SetCaptureControl(nil);
+  FHasPendingEdit := False;
+
+  OldRow := FResult.GetRow(RowIdx);
+  InitialDT := Now;
+  if (ColIdx < Length(OldRow)) and (not OldRow[ColIdx].IsNull) then
+  begin
+    if not TryParseTemporalCellText(OldRow[ColIdx].AsText, InitialDT) then
+      InitialDT := Now;
+  end;
+
+  Dlg := TForm.CreateNew(Self);
+  try
+    if Kind = gtkTimeStamp then
+      Dlg.Caption := Format('Selecionar Data e Hora — %s', [FResult.GetColumn(ColIdx).Name])
+    else
+      Dlg.Caption := Format('Selecionar Data — %s', [FResult.GetColumn(ColIdx).Name]);
+    Dlg.BorderStyle := bsDialog;
+    Dlg.Position := poMainFormCenter;
+    Dlg.Width := 340;
+    if Kind = gtkTimeStamp then
+      Dlg.Height := 335
+    else
+      Dlg.Height := 290;
+
+    Cal := TCalendar.Create(Dlg);
+    Cal.Parent := Dlg;
+    Cal.Align := alClient;
+    Cal.BorderSpacing.Around := 8;
+    Cal.DateTime := DateOf(InitialDT);
+
+    SpnHour := nil;
+    SpnMin := nil;
+    SpnSec := nil;
+    if Kind = gtkTimeStamp then
+    begin
+      PnlTime := TPanel.Create(Dlg);
+      PnlTime.Parent := Dlg;
+      PnlTime.Align := alBottom;
+      PnlTime.Height := 38;
+      PnlTime.BevelOuter := bvNone;
+
+      LblTime := TLabel.Create(PnlTime);
+      LblTime.Parent := PnlTime;
+      LblTime.Left := 12;
+      LblTime.Top := 10;
+      LblTime.Caption := 'Hora:';
+
+      SpnHour := TSpinEdit.Create(PnlTime);
+      SpnHour.Parent := PnlTime;
+      SpnHour.Left := 52;
+      SpnHour.Top := 6;
+      SpnHour.Width := 54;
+      SpnHour.MinValue := 0;
+      SpnHour.MaxValue := 23;
+      SpnHour.Value := HourOf(InitialDT);
+
+      LblColon1 := TLabel.Create(PnlTime);
+      LblColon1.Parent := PnlTime;
+      LblColon1.Left := 110;
+      LblColon1.Top := 10;
+      LblColon1.Caption := ':';
+
+      SpnMin := TSpinEdit.Create(PnlTime);
+      SpnMin.Parent := PnlTime;
+      SpnMin.Left := 118;
+      SpnMin.Top := 6;
+      SpnMin.Width := 54;
+      SpnMin.MinValue := 0;
+      SpnMin.MaxValue := 59;
+      SpnMin.Value := MinuteOf(InitialDT);
+
+      LblColon2 := TLabel.Create(PnlTime);
+      LblColon2.Parent := PnlTime;
+      LblColon2.Left := 176;
+      LblColon2.Top := 10;
+      LblColon2.Caption := ':';
+
+      SpnSec := TSpinEdit.Create(PnlTime);
+      SpnSec.Parent := PnlTime;
+      SpnSec.Left := 184;
+      SpnSec.Top := 6;
+      SpnSec.Width := 54;
+      SpnSec.MinValue := 0;
+      SpnSec.MaxValue := 59;
+      SpnSec.Value := SecondOf(InitialDT);
+    end;
+
+    PnlBtns := TPanel.Create(Dlg);
+    PnlBtns.Parent := Dlg;
+    PnlBtns.Align := alBottom;
+    PnlBtns.Height := 40;
+    PnlBtns.BevelOuter := bvNone;
+
+    BtnToday := TButton.Create(PnlBtns);
+    BtnToday.Parent := PnlBtns;
+    BtnToday.Left := 8;
+    BtnToday.Top := 7;
+    BtnToday.Width := 64;
+    BtnToday.Height := 26;
+    if Kind = gtkTimeStamp then
+      BtnToday.Caption := 'Agora'
+    else
+      BtnToday.Caption := 'Hoje';
+    BtnToday.ModalResult := mrYes;
+
+    BtnNull := TButton.Create(PnlBtns);
+    BtnNull.Parent := PnlBtns;
+    BtnNull.Left := 76;
+    BtnNull.Top := 7;
+    BtnNull.Width := 82;
+    BtnNull.Height := 26;
+    BtnNull.Caption := 'Definir NULL';
+    BtnNull.ModalResult := mrNo;
+
+    BtnCancel := TButton.Create(PnlBtns);
+    BtnCancel.Parent := PnlBtns;
+    BtnCancel.Left := 166;
+    BtnCancel.Top := 7;
+    BtnCancel.Width := 78;
+    BtnCancel.Height := 26;
+    BtnCancel.Caption := 'Cancelar';
+    BtnCancel.Cancel := True;
+    BtnCancel.ModalResult := mrCancel;
+
+    BtnOk := TButton.Create(PnlBtns);
+    BtnOk.Parent := PnlBtns;
+    BtnOk.Left := 248;
+    BtnOk.Top := 7;
+    BtnOk.Width := 78;
+    BtnOk.Height := 26;
+    BtnOk.Caption := 'OK';
+    BtnOk.Default := True;
+    BtnOk.ModalResult := mrOk;
+
+    ApplyModernTheme(Dlg);
+    DlgRes := Dlg.ShowModal;
+
+    if DlgRes = mrNo then
+    begin
+      btnSetNullClick(nil);
+      Exit;
+    end;
+
+    if not (DlgRes in [mrOk, mrYes]) then
+      Exit;
+
+    if DlgRes = mrYes then
+      ChosenDT := Now
+    else if Kind = gtkTimeStamp then
+      ChosenDT := DateOf(Cal.DateTime) + EncodeTime(SpnHour.Value, SpnMin.Value, SpnSec.Value, 0)
+    else
+      ChosenDT := DateOf(Cal.DateTime);
+
+    if Kind = gtkTimeStamp then
+      FormattedVal := FormatDateTime('yyyy-mm-dd hh:nn:ss', ChosenDT)
+    else
+      FormattedVal := FormatDateTime('yyyy-mm-dd', ChosenDT);
+
+    if RowIdx = FNewRowIndex then
+    begin
+      FResult.UpdateCell(RowIdx, ColIdx, False, FormattedVal);
+      grdResults.Invalidate;
+      RecalculateSummaryFooter;
+      UpdateSidePanelContent;
+      Exit;
+    end;
+
+    if Assigned(FOnUpdateCell) then
+    begin
+      if FOnUpdateCell(RowIdx, ColIdx, OldRow, False, FormattedVal, Err) then
+      begin
+        FResult.UpdateCell(RowIdx, ColIdx, False, FormattedVal);
+        grdResults.Invalidate;
+        RecalculateSummaryFooter;
+        UpdateSidePanelContent;
+      end
+      else
+        MessageDlg('Erro ao Atualizar Célula', Err, mtError, [mbOK], 0);
+    end;
+  finally
+    Dlg.Free;
+  end;
+end;
+
+procedure TQueryResultGridFrame.HandleDeferredOpenDateTimePicker(Data: PtrInt);
+begin
+  if (csDestroying in ComponentState) or (not FEditable) then
+    Exit;
+  OpenDateTimePickerForCurrentCell;
+end;
+
+procedure TQueryResultGridFrame.grdResultsMouseUp(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X, Y: Integer);
+var
+  ACol, ARow: Integer;
+  CellR: TRect;
+begin
+  if (Button <> mbLeft) or (not FPendingDatePickerClick) then
+    Exit;
+
+  FPendingDatePickerClick := False;
+  if (not FEditable) or (FResult = nil) or (not FResult.HasResultSet) then
+    Exit;
+
+  grdResults.MouseToCell(X, Y, ACol, ARow);
+  if (ACol = FPendingDatePickerCol) and (ARow = FPendingDatePickerRow) and
+     (ACol = grdResults.Col) and (ARow = grdResults.Row) and
+     (DataRowIndexForGridRow(ARow) >= 0) and
+     (GetColumnTemporalKind(ACol) <> gtkNone) then
+  begin
+    CellR := grdResults.CellRect(ACol, ARow);
+    if ((CellR.Right - CellR.Left) >= 44) and
+       (X >= CellR.Right - 20) and (X <= CellR.Right) and
+       (Forms.Application <> nil) then
+      Forms.Application.QueueAsyncCall(@HandleDeferredOpenDateTimePicker, 0);
+  end;
+end;
+
+procedure TQueryResultGridFrame.miEditDateTimeClick(Sender: TObject);
+begin
+  OpenDateTimePickerForCurrentCell;
 end;
 
 end.

@@ -241,6 +241,7 @@ type
     FTriggerDirty: Boolean;
     FLoadingTrigger: Boolean;
     FUpdatingTriggerToolbarSize: Boolean;
+    FTriggerToolbarLayoutQueued: Boolean;
     FLastTriggerToolbarWidth: Integer;
     FOnOpenDependency: TOnTableOpenDependency;
     FOnOpenSqlScript: TOnTableOpenSqlScript;
@@ -283,6 +284,7 @@ type
     procedure UpdateTriggerHeaderPreview;
     procedure UpdateTriggerEditorControlsState;
     procedure UpdateTriggerToolbarLayout;
+    procedure HandleAsyncTriggerToolbarLayout(Data: PtrInt);
     procedure LogTriggerMessage(const AMsg: string);
     function ConfirmDiscardTriggerChanges: Boolean;
     procedure UpdateButtonsState;
@@ -694,6 +696,7 @@ begin
   FTriggerDirty := False;
   FLoadingTrigger := False;
   FUpdatingTriggerToolbarSize := False;
+  FTriggerToolbarLayoutQueued := False;
   FLastTriggerToolbarWidth := -1;
   pnlFieldSearch := nil;
   lblFindField := nil;
@@ -725,6 +728,8 @@ end;
 
 destructor TTableEditorFrame.Destroy;
 begin
+  if Forms.Application <> nil then
+    Forms.Application.RemoveAsyncCalls(Self);
   DisconnectDataSession;
   if FDataGrid <> nil then
     FDataGrid.SetResult(nil, False, False);
@@ -1714,19 +1719,41 @@ begin
 end;
 
 procedure TTableEditorFrame.UpdateTriggerToolbarLayout;
+var
+  I, MaxBottom, NeededH: Integer;
+  Ctrl: TControl;
 begin
   if FUpdatingTriggerToolbarSize or (pnlTriggerToolbar = nil) then
+    Exit;
+  if (not HandleAllocated) or (pnlTriggerToolbar.Width < 120) then
     Exit;
 
   FUpdatingTriggerToolbarSize := True;
   try
     FLastTriggerToolbarWidth := pnlTriggerToolbar.Width;
     pnlTriggerToolbar.ReAlign;
-    pnlTriggerToolbar.InvalidatePreferredSize;
-    pnlTriggerToolbar.AdjustSize;
+    MaxBottom := 0;
+    for I := 0 to pnlTriggerToolbar.ControlCount - 1 do
+    begin
+      Ctrl := pnlTriggerToolbar.Controls[I];
+      if Ctrl.Visible then
+        MaxBottom := Max(MaxBottom, Ctrl.Top + Ctrl.Height + Ctrl.BorderSpacing.Bottom + Ctrl.BorderSpacing.Around);
+    end;
+    NeededH := Max(32, MaxBottom + 4);
+    if pnlTriggerToolbar.Height <> NeededH then
+      pnlTriggerToolbar.Height := NeededH;
   finally
     FUpdatingTriggerToolbarSize := False;
   end;
+end;
+
+procedure TTableEditorFrame.HandleAsyncTriggerToolbarLayout(Data: PtrInt);
+begin
+  FTriggerToolbarLayoutQueued := False;
+  if (csDestroying in ComponentState) or (pnlTriggerToolbar = nil) then
+    Exit;
+  if (pnlTriggerToolbar.Width >= 120) and (pnlTriggerToolbar.Width <> FLastTriggerToolbarWidth) then
+    UpdateTriggerToolbarLayout;
 end;
 
 procedure TTableEditorFrame.UpdateTriggerEditorControlsState;
@@ -1740,6 +1767,13 @@ begin
   TrigIdx := SelectedTriggerIndex;
 
   pnlTriggerMetaRow2.Visible := not IsPG;
+  if pnlTriggerMeta <> nil then
+  begin
+    if pnlTriggerMetaRow2.Visible then
+      pnlTriggerMeta.Height := 110
+    else
+      pnlTriggerMeta.Height := 78;
+  end;
   lblTrigPos.Visible := not IsPG;
   spnTriggerPos.Visible := not IsPG;
   chkTriggerActive.Enabled := (not IsPG) and HasLoaded;
@@ -3393,8 +3427,14 @@ end;
 
 procedure TTableEditorFrame.pnlTriggerToolbarResize(Sender: TObject);
 begin
-  if (not FUpdatingTriggerToolbarSize) and (pnlTriggerToolbar.Width <> FLastTriggerToolbarWidth) then
-    UpdateTriggerToolbarLayout;
+  if (not FUpdatingTriggerToolbarSize) and (not FTriggerToolbarLayoutQueued) and
+     (pnlTriggerToolbar <> nil) and (pnlTriggerToolbar.Width >= 120) and
+     (pnlTriggerToolbar.Width <> FLastTriggerToolbarWidth) and
+     (Forms.Application <> nil) then
+  begin
+    FTriggerToolbarLayoutQueued := True;
+    Forms.Application.QueueAsyncCall(@HandleAsyncTriggerToolbarLayout, 0);
+  end;
 end;
 
 procedure TTableEditorFrame.tvTriggersChanging(Sender: TObject; Node: TTreeNode; var AllowChange: Boolean);

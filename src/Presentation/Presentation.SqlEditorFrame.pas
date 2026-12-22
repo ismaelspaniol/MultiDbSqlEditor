@@ -428,7 +428,7 @@ end;
 procedure TSqlEditorFrame.HandleConnProfileSelected(Sender: TObject; const AProfile: TConnectionProfile);
 begin
   ApplySelectedProfile(AProfile);
-  if SynEdit1.CanFocus then
+  if SynEdit1.CanSetFocus then
     SynEdit1.SetFocus;
 end;
 

@@ -8,6 +8,8 @@ uses
   Classes, SysUtils, Types, Math, Generics.Collections, Forms, Controls, Graphics, Dialogs,
   ComCtrls, ExtCtrls, StdCtrls, Buttons, Menus, LCLType, LMessages, SynEdit,
   Presentation.TabHelpers,
+  Presentation.InternalFloatingWindow,
+  Presentation.QuickObjectSearchForm,
   Domain.DatabaseTypes,
   Domain.ConnectionProfile,
   Domain.QueryResult,
@@ -76,70 +78,6 @@ type
     ActiveCount: Integer;
     BusyCount: Integer;
     InTransactionCount: Integer;
-  end;
-
-  TWinResizeEdge = (
-    wreNone, wreLeft, wreRight, wreTop, wreBottom,
-    wreTopLeft, wreTopRight, wreBottomLeft, wreBottomRight
-  );
-
-  TInternalFloatingWindow = class(TPanel, IEditorHostWindow)
-  private
-    FContentFrame: TFrame;
-    FOriginalTitle: string;
-    FIsActive: Boolean;
-    FIsMaximized: Boolean;
-    FIsMinimized: Boolean;
-    FRestoreBounds: TRect;
-    FDraggingMove: Boolean;
-    FDragStartMouse: TPoint;
-    FDragStartBounds: TRect;
-    FResizeEdge: TWinResizeEdge;
-    FOnActivateRequest: TNotifyEvent;
-    FOnReattachRequest: TNotifyEvent;
-    FOnCloseRequest: TNotifyEvent;
-    pnlTitleBar: TPanel;
-    lblTitle: TLabel;
-    btnMinimize: TSpeedButton;
-    btnMaximize: TSpeedButton;
-    btnDockBack: TSpeedButton;
-    btnCloseWin: TSpeedButton;
-    function HitTestResizeEdge(const X, Y: Integer): TWinResizeEdge;
-    procedure TitleBarMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
-    procedure TitleBarMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
-    procedure TitleBarMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
-    procedure TitleBarDblClick(Sender: TObject);
-    procedure btnMinimizeClick(Sender: TObject);
-    procedure btnMaximizeClick(Sender: TObject);
-    procedure btnDockBackClick(Sender: TObject);
-    procedure btnCloseWinClick(Sender: TObject);
-  protected
-    procedure CreateWnd; override;
-    procedure Paint; override;
-    procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
-    procedure MouseMove(Shift: TShiftState; X, Y: Integer); override;
-    procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
-  public
-    constructor CreateInternal(
-      AOwner: TComponent;
-      AParentHost: TWinControl;
-      const ATitle: string;
-      const AFrame: TFrame;
-      const ACascadeIndex: Integer
-    );
-    procedure BringWindowToTop;
-    procedure SetActiveVisual(const AActive: Boolean);
-    procedure ToggleMaximize;
-    procedure ToggleMinimize;
-    procedure RestoreFromMinimized;
-    function GetHostTitle: string;
-    procedure SetHostTitle(const ATitle: string);
-    property ContentFrame: TFrame read FContentFrame write FContentFrame;
-    property OriginalTitle: string read FOriginalTitle write FOriginalTitle;
-    property IsMinimized: Boolean read FIsMinimized;
-    property OnActivateRequest: TNotifyEvent read FOnActivateRequest write FOnActivateRequest;
-    property OnReattachRequest: TNotifyEvent read FOnReattachRequest write FOnReattachRequest;
-    property OnCloseRequest: TNotifyEvent read FOnCloseRequest write FOnCloseRequest;
   end;
 
   { TMainForm }
@@ -321,10 +259,14 @@ type
     FExplorerImages: TImageList;
     FExplorerStateImages: TImageList;
     FActiveDatabaseProfileId: string;
+    FActiveDbLoadGen: Integer;
     FFloatingWindowsMode: Boolean;
     FRestoringWorkspace: Boolean;
     FFloatingForms: TList;
+    FClosedSqlTabs: array of TWorkspaceTabState;
     pnlWorkspaceHost: TPanel;
+    pnlWindowBar: TPanel;
+    pnlWindowBarTabs: TPanel;
     FActiveFloatingWindow: TInternalFloatingWindow;
     FTabCounter: Integer;
     FNextSortAsc: Boolean;
@@ -345,6 +287,13 @@ type
     miToolViewLog: TMenuItem;
     miToolConfirmDdl: TMenuItem;
     miToolFloatingWindows: TMenuItem;
+    miToolQuickOpen: TMenuItem;
+    miMenuReopenTab: TMenuItem;
+    miWindowsMenu: TMenuItem;
+    miWinCascade: TMenuItem;
+    miWinTileH: TMenuItem;
+    miWinTileV: TMenuItem;
+    miWinReattachAll: TMenuItem;
     pnlBrandHeader: TPanel;
     btnNewFolder: TButton;
     miNewFolder: TMenuItem;
@@ -368,6 +317,16 @@ type
     procedure miTabCloseOneClick(Sender: TObject);
     procedure miTabCloseOthersClick(Sender: TObject);
     procedure miToolFloatingWindowsClick(Sender: TObject);
+    procedure miToolQuickOpenClick(Sender: TObject);
+    procedure miMenuReopenTabClick(Sender: TObject);
+    procedure miWinCascadeClick(Sender: TObject);
+    procedure miWinTileHClick(Sender: TObject);
+    procedure miWinTileVClick(Sender: TObject);
+    procedure miWinReattachAllClick(Sender: TObject);
+    procedure miWinActivateItemClick(Sender: TObject);
+    procedure WindowBarButtonClick(Sender: TObject);
+    procedure HandleDeferredWindowBarActivate(Data: PtrInt);
+    procedure pnlWorkspaceHostResize(Sender: TObject);
     procedure miToolMetadataSearchClick(Sender: TObject);
     procedure miToolIndexManagerClick(Sender: TObject);
     procedure miToolImportDataClick(Sender: TObject);
@@ -383,6 +342,8 @@ type
     function ActiveDatabaseProfile: TConnectionProfile;
     procedure UpdateActiveDatabaseVisuals;
     procedure EnsureActiveDatabaseLoaded(const AProfileId: string);
+    procedure EnsureActiveDatabaseLoadedAsync(const AProfileId: string);
+    procedure HandleActiveDbLoadedAsync(Data: PtrInt);
     procedure ToggleActiveDatabase(const AProfile: TConnectionProfile);
     procedure HandleOpenSqlFromHistory(const AProfileId, ASqlText: string);
     procedure InitializeDependencies;
@@ -421,14 +382,28 @@ type
     procedure CloseAllEditorTabs;
     procedure DetachTabToFloatingWindow(const ATab: TTabSheet);
     procedure UpdateWorkspaceHostVisibility;
+    procedure BringDockedTabsToFront;
     procedure ActivateFloatingWindow(const AWin: TInternalFloatingWindow);
     procedure HandleMainFormActivate(Sender: TObject);
+    procedure HandleAppUserInput(Sender: TObject; Msg: Cardinal);
     procedure HandleScreenActiveControlChanged(Sender: TObject; LastControl: TControl);
     procedure HandleFloatingActivate(Sender: TObject);
+    procedure HandleFloatingMinimizeChanged(Sender: TObject);
     procedure HandleFloatingReattach(Sender: TObject);
     procedure HandleDeferredReattach(Data: PtrInt);
     procedure HandleFloatingCloseRequest(Sender: TObject);
     procedure HandleDeferredFreeFloating(Data: PtrInt);
+    procedure ArrangeMinimizedFloatingWindows;
+    procedure ArrangeFloatingCascade;
+    procedure ArrangeFloatingTile(const AHorizontal: Boolean);
+    procedure ReattachAllFloatingWindows;
+    procedure RebuildWindowBar;
+    procedure UpdateWindowBarStyles;
+    procedure RebuildWindowsMenu(Sender: TObject);
+    function ResolveFrameAccentColor(const AControl: TControl): TColor;
+    procedure OpenQuickObjectSearch;
+    procedure RecordClosedSqlFrame(const AControl: TControl; const ATitle: string);
+    procedure ReopenLastClosedSqlTab;
     procedure RefreshFrameConnections(const AControl: TControl);
     procedure HandleDeferredCloseTab(Data: PtrInt);
     function FindSqlEditorFrame(const ATab: TTabSheet): TSqlEditorFrame;
@@ -508,8 +483,6 @@ begin
   FDatabaseProfiles := TConnectionProfileList.Create(True);
   InitializeDependencies;
   RefreshConnectionsTree;
-  RestoreWorkspace;
-  UpdateConnectionButtonsState;
   miMenuScriptExec.ShortCut := Menus.ShortCut(VK_F12, [ssCtrl]);
   miSelectSchema := TMenuItem.Create(pmConnections);
   miSelectSchema.Caption := 'Selecionar Schema...';
@@ -566,6 +539,12 @@ begin
     miToolFloatingWindows.Checked := FFloatingWindowsMode;
     miToolFloatingWindows.OnClick := @miToolFloatingWindowsClick;
     miMenuScriptExec.Parent.Add(miToolFloatingWindows);
+
+    miToolQuickOpen := TMenuItem.Create(Self);
+    miToolQuickOpen.Caption := 'Ir para Objeto (Ctrl+P)...';
+    miToolQuickOpen.ShortCut := Menus.ShortCut(Ord('P'), [ssCtrl]);
+    miToolQuickOpen.OnClick := @miToolQuickOpenClick;
+    miMenuScriptExec.Parent.Add(miToolQuickOpen);
 
     miToolCheckUpdates := TMenuItem.Create(Self);
     miToolCheckUpdates.Caption := 'Verificar Atualizações...';
@@ -670,6 +649,21 @@ begin
     miMenuCloseAllTabs.Caption := 'Fechar Todas as Abas';
     miMenuCloseAllTabs.OnClick := @btnCloseAllTabsClick;
     miMenuCloseTab.Parent.Insert(miMenuCloseTab.Parent.IndexOf(miMenuCloseTab) + 1, miMenuCloseAllTabs);
+
+    miMenuReopenTab := TMenuItem.Create(Self);
+    miMenuReopenTab.Caption := 'Reabrir Aba SQL Fechada (Ctrl+Shift+T)';
+    miMenuReopenTab.ShortCut := Menus.ShortCut(Ord('T'), [ssCtrl, ssShift]);
+    miMenuReopenTab.Enabled := False;
+    miMenuReopenTab.OnClick := @miMenuReopenTabClick;
+    miMenuCloseTab.Parent.Insert(miMenuCloseTab.Parent.IndexOf(miMenuCloseAllTabs) + 1, miMenuReopenTab);
+  end;
+
+  if MainMenu1 <> nil then
+  begin
+    miWindowsMenu := TMenuItem.Create(Self);
+    miWindowsMenu.Caption := '&Janelas';
+    miWindowsMenu.OnClick := @RebuildWindowsMenu;
+    MainMenu1.Items.Add(miWindowsMenu);
   end;
 
   pmEditorTabs := TPopupMenu.Create(Self);
@@ -695,11 +689,63 @@ begin
 
   if pnlMain <> nil then
   begin
+    pnlWindowBar := TPanel.Create(Self);
+    pnlWindowBar.Parent := pnlMain;
+    pnlWindowBar.Align := alBottom;
+    pnlWindowBar.Height := 30;
+    pnlWindowBar.BevelOuter := bvNone;
+    pnlWindowBar.Color := $00E8EDF4;
+    pnlWindowBar.Visible := False;
+
+    with TButton.Create(Self) do
+    begin
+      Parent := pnlWindowBar;
+      Align := alRight;
+      Width := 82;
+      BorderSpacing.Around := 2;
+      Caption := 'Reacoplar';
+      Hint := 'Reacoplar todas as janelas flutuantes na barra de abas';
+      ShowHint := True;
+      OnClick := @miWinReattachAllClick;
+    end;
+
+    with TButton.Create(Self) do
+    begin
+      Parent := pnlWindowBar;
+      Align := alRight;
+      Width := 92;
+      BorderSpacing.Around := 2;
+      Caption := 'Lado a Lado';
+      Hint := 'Organizar janelas flutuantes lado a lado';
+      ShowHint := True;
+      OnClick := @miWinTileVClick;
+    end;
+
+    with TButton.Create(Self) do
+    begin
+      Parent := pnlWindowBar;
+      Align := alRight;
+      Width := 72;
+      BorderSpacing.Around := 2;
+      Caption := 'Cascata';
+      Hint := 'Organizar janelas flutuantes em cascata';
+      ShowHint := True;
+      OnClick := @miWinCascadeClick;
+    end;
+
+    pnlWindowBarTabs := TPanel.Create(Self);
+    pnlWindowBarTabs.Parent := pnlWindowBar;
+    pnlWindowBarTabs.Align := alClient;
+    pnlWindowBarTabs.BevelOuter := bvNone;
+    pnlWindowBarTabs.Color := $00E8EDF4;
+
     pnlWorkspaceHost := TPanel.Create(Self);
     pnlWorkspaceHost.Parent := pnlMain;
+    pnlWorkspaceHost.SetBounds(0, 0, Max(640, pnlMain.ClientWidth), Max(440, pnlMain.ClientHeight));
     pnlWorkspaceHost.Align := alClient;
     pnlWorkspaceHost.BevelOuter := bvNone;
     pnlWorkspaceHost.Color := $00DDE3EC;
+    pnlWorkspaceHost.OnResize := @pnlWorkspaceHostResize;
     if pgEditors <> nil then
     begin
       pgEditors.Parent := pnlWorkspaceHost;
@@ -707,14 +753,17 @@ begin
     end;
   end;
 
-  OnShortCut := @FormShortCut;
-  OnActivate := @HandleMainFormActivate;
-  Screen.AddHandlerActiveControlChanged(@HandleScreenActiveControlChanged);
-  tvConnections.OnKeyPress := @tvConnectionsKeyPress;
-  edtTreeFilter.OnKeyDown := @edtTreeFilterKeyDown;
   InstallGlobalSqlEditorSearchHook;
   InstallGlobalSqlSelectionHighlightHook;
   ApplyVisualTheme;
+  RestoreWorkspace;
+  UpdateConnectionButtonsState;
+  OnShortCut := @FormShortCut;
+  OnActivate := @HandleMainFormActivate;
+  Screen.AddHandlerActiveControlChanged(@HandleScreenActiveControlChanged);
+  Forms.Application.AddOnUserInputHandler(@HandleAppUserInput);
+  tvConnections.OnKeyPress := @tvConnectionsKeyPress;
+  edtTreeFilter.OnKeyDown := @edtTreeFilterKeyDown;
   StatusBar1.SimpleText := 'Pronto (F9 executa | Ctrl+F buscar | Alt+F formata SQL | Ctrl+F12 Script Executive | Ctrl+Espaço autocompleta)';
   Forms.Application.QueueAsyncCall(@RunStartupUpdateCheckAsync, 0);
 end;
@@ -751,6 +800,16 @@ begin
   begin
     miToolMetadataSearchClick(nil);
     Handled := True;
+  end
+  else if (Msg.CharCode = Ord('P')) and (KeyDataToShiftState(Msg.KeyData) = [ssCtrl]) then
+  begin
+    Handled := True;
+    OpenQuickObjectSearch;
+  end
+  else if (Msg.CharCode = Ord('T')) and (KeyDataToShiftState(Msg.KeyData) = [ssCtrl, ssShift]) then
+  begin
+    Handled := True;
+    ReopenLastClosedSqlTab;
   end
   else if (Msg.CharCode = VK_F1) and (KeyDataToShiftState(Msg.KeyData) = []) then
   begin
@@ -845,12 +904,14 @@ procedure TMainForm.FormDestroy(Sender: TObject);
 var
   I: Integer;
 begin
+  Inc(FActiveDbLoadGen);
   if FUpdateWorker <> nil then
   begin
     FUpdateWorker.Detach;
     FUpdateWorker := nil;
   end;
   Screen.RemoveHandlerActiveControlChanged(@HandleScreenActiveControlChanged);
+  Forms.Application.RemoveOnUserInputHandler(@HandleAppUserInput);
   UninstallGlobalSqlEditorSearchHook;
   UninstallGlobalSqlSelectionHighlightHook;
   Forms.Application.RemoveAsyncCalls(Self);
@@ -862,6 +923,7 @@ begin
       TInternalFloatingWindow(FFloatingForms[I]).OnActivateRequest := nil;
       TInternalFloatingWindow(FFloatingForms[I]).OnReattachRequest := nil;
       TInternalFloatingWindow(FFloatingForms[I]).OnCloseRequest := nil;
+      TInternalFloatingWindow(FFloatingForms[I]).OnMinimizeChanged := nil;
       TInternalFloatingWindow(FFloatingForms[I]).Free;
     end;
     FreeAndNil(FFloatingForms);
@@ -985,6 +1047,7 @@ var
   end;
 
 begin
+  Inc(FActiveDbLoadGen);
   SelectNode := nil;
   FolderList := TStringList.Create;
   tvConnections.Items.BeginUpdate;
@@ -1445,9 +1508,14 @@ begin
     Result.SelectOrAddProfile(AOverrideProfile);
 
   pgEditors.ActivePage := Tab;
-  UpdateWorkspaceHostVisibility;
   if FFloatingWindowsMode and (not FRestoringWorkspace) then
-    DetachTabToFloatingWindow(Tab);
+    DetachTabToFloatingWindow(Tab)
+  else
+  begin
+    UpdateWorkspaceHostVisibility;
+    if not FRestoringWorkspace then
+      BringDockedTabsToFront;
+  end;
 end;
 
 function TMainForm.FindSqlEditorFrame(const ATab: TTabSheet): TSqlEditorFrame;
@@ -1855,6 +1923,7 @@ begin
        SameText(TableFrame.TableName, CleanTableName) then
     begin
       pgEditors.ActivePage := Tab;
+      BringDockedTabsToFront;
       Exit;
     end;
   end;
@@ -1894,9 +1963,14 @@ begin
   TableFrame.Initialize(AProfile, CleanTableName, FManageTableStructure);
 
   pgEditors.ActivePage := Tab;
-  UpdateWorkspaceHostVisibility;
   if FFloatingWindowsMode and (not FRestoringWorkspace) then
-    DetachTabToFloatingWindow(Tab);
+    DetachTabToFloatingWindow(Tab)
+  else
+  begin
+    UpdateWorkspaceHostVisibility;
+    if not FRestoringWorkspace then
+      BringDockedTabsToFront;
+  end;
 end;
 
 procedure TMainForm.HandleOpenTableDependency(
@@ -1954,6 +2028,7 @@ begin
              SameText(ObjFrame.ObjectName, AObjectName) then
           begin
             pgEditors.ActivePage := Tab;
+            BringDockedTabsToFront;
             Exit;
           end;
         end;
@@ -2027,9 +2102,14 @@ begin
   ObjFrame.Initialize(AProfile, AKind, AObjectName, FManageObjects, DDL, AIsNew);
 
   pgEditors.ActivePage := Tab;
-  UpdateWorkspaceHostVisibility;
   if FFloatingWindowsMode and (not FRestoringWorkspace) then
-    DetachTabToFloatingWindow(Tab);
+    DetachTabToFloatingWindow(Tab)
+  else
+  begin
+    UpdateWorkspaceHostVisibility;
+    if not FRestoringWorkspace then
+      BringDockedTabsToFront;
+  end;
 end;
 
 procedure TMainForm.OpenMonitorTab(const AInitialProfileId: string);
@@ -2059,9 +2139,14 @@ begin
   MonFrame.Initialize(FFactory, FMonitorUseCase, FConnections, TargetId);
 
   pgEditors.ActivePage := Tab;
-  UpdateWorkspaceHostVisibility;
   if FFloatingWindowsMode and (not FRestoringWorkspace) then
-    DetachTabToFloatingWindow(Tab);
+    DetachTabToFloatingWindow(Tab)
+  else
+  begin
+    UpdateWorkspaceHostVisibility;
+    if not FRestoringWorkspace then
+      BringDockedTabsToFront;
+  end;
 end;
 
 procedure TMainForm.OpenComparerTab(const AInitialSourceId: string);
@@ -2092,9 +2177,14 @@ begin
   CompFrame.Initialize(FFactory, FConnections, TargetId);
 
   pgEditors.ActivePage := Tab;
-  UpdateWorkspaceHostVisibility;
   if FFloatingWindowsMode and (not FRestoringWorkspace) then
-    DetachTabToFloatingWindow(Tab);
+    DetachTabToFloatingWindow(Tab)
+  else
+  begin
+    UpdateWorkspaceHostVisibility;
+    if not FRestoringWorkspace then
+      BringDockedTabsToFront;
+  end;
 end;
 
 procedure TMainForm.OpenScriptExecutorTab(
@@ -2130,9 +2220,14 @@ begin
     ScriptFrame.SetScriptText(AInitialScript);
 
   pgEditors.ActivePage := Tab;
-  UpdateWorkspaceHostVisibility;
   if FFloatingWindowsMode and (not FRestoringWorkspace) then
-    DetachTabToFloatingWindow(Tab);
+    DetachTabToFloatingWindow(Tab)
+  else
+  begin
+    UpdateWorkspaceHostVisibility;
+    if not FRestoringWorkspace then
+      BringDockedTabsToFront;
+  end;
 end;
 
 procedure TMainForm.OpenMaintenanceDialog(
@@ -2368,9 +2463,34 @@ begin
       pnlLeft.Width := FLastLeftPanelWidth;
     end;
     SetSidebarVisible(State.LeftPanelVisible);
+    if pnlWorkspaceHost <> nil then
+    begin
+      if (WindowState = wsMaximized) and (Screen <> nil) and
+         (Screen.WorkAreaWidth > 0) and (Screen.WorkAreaHeight > 0) then
+      begin
+        MaxW := Screen.WorkAreaWidth;
+        MaxH := Screen.WorkAreaHeight;
+      end
+      else
+      begin
+        MaxW := Width;
+        MaxH := Height;
+      end;
+      if pnlLeft.Visible then
+        MaxW := MaxW - pnlLeft.Width;
+      MaxW := Max(640, MaxW - 16);
+      MaxH := Max(440, MaxH - 120);
+      if (pnlWorkspaceHost.ClientWidth < 360) or (pnlWorkspaceHost.ClientHeight < 240) or
+         (pnlWorkspaceHost.ClientWidth < MaxW) or (pnlWorkspaceHost.ClientHeight < MaxH) then
+        pnlWorkspaceHost.SetBounds(0, 0, MaxW, MaxH);
+    end;
     FFloatingWindowsMode := State.FloatingWindowsMode;
     if miToolFloatingWindows <> nil then
       miToolFloatingWindows.Checked := FFloatingWindowsMode;
+    FActiveDatabaseProfileId := State.ActiveDatabaseProfileId;
+    UpdateActiveDatabaseVisuals;
+    if FActiveDatabaseProfileId <> '' then
+      EnsureActiveDatabaseLoadedAsync(FActiveDatabaseProfileId);
 
     RestoreTreeState(State);
 
@@ -2386,6 +2506,7 @@ begin
     for I := 0 to High(State.Tabs) do
     begin
       TabItem := State.Tabs[I];
+      TargetTab := nil;
       case TabItem.Kind of
         wtkSql:
           begin
@@ -2401,6 +2522,8 @@ begin
               Frame.SynEdit1.CaretXY := Point(TabItem.CaretX, TabItem.CaretY);
             if TabItem.TopLine >= 1 then
               Frame.SynEdit1.TopLine := TabItem.TopLine;
+            if pgEditors.PageCount > 0 then
+              TargetTab := pgEditors.Pages[pgEditors.PageCount - 1];
           end;
         wtkTable:
           begin
@@ -2450,6 +2573,8 @@ begin
         wtkMonitor:
           begin
             OpenMonitorTab(TabItem.ProfileId);
+            if pgEditors.PageCount > 0 then
+              TargetTab := pgEditors.Pages[pgEditors.PageCount - 1];
           end;
         wtkComparer:
           begin
@@ -2481,14 +2606,24 @@ begin
             end;
           end;
       end;
+
+      if (TargetTab <> nil) and (TabItem.IsFloating or FFloatingWindowsMode) then
+      begin
+        DetachTabToFloatingWindow(TargetTab);
+        if (FFloatingForms <> nil) and (FFloatingForms.Count > 0) and
+           (((TabItem.WinWidth >= 320) and (TabItem.WinHeight >= 200)) or TabItem.WinMaximized) then
+          TInternalFloatingWindow(FFloatingForms[FFloatingForms.Count - 1]).ApplySavedBounds(
+            TabItem.WinLeft,
+            TabItem.WinTop,
+            TabItem.WinWidth,
+            TabItem.WinHeight,
+            TabItem.WinMaximized
+          );
+      end;
     end;
 
-    if FFloatingWindowsMode then
-    begin
-      while pgEditors.PageCount > 0 do
-        DetachTabToFloatingWindow(pgEditors.Pages[0]);
-    end
-    else if (pgEditors.PageCount = 0) then
+    if (pgEditors.PageCount = 0) and ((FFloatingForms = nil) or (FFloatingForms.Count = 0)) and
+       (not FFloatingWindowsMode) then
       OpenNewEditorTab
     else if (State.ActiveTabIndex >= 0) and (State.ActiveTabIndex < pgEditors.PageCount) then
       pgEditors.ActivePageIndex := State.ActiveTabIndex;
@@ -2506,7 +2641,11 @@ var
   Tab: TTabSheet;
   Node: TTreeNode;
 
-  procedure SaveControlToState(const AControl: TControl; const ADefaultTitle: string);
+  procedure SaveControlToState(
+    const AControl: TControl;
+    const ADefaultTitle: string;
+    const AWin: TInternalFloatingWindow = nil
+  );
   var
     Frame: TSqlEditorFrame;
     TableFrame: TTableEditorFrame;
@@ -2516,10 +2655,27 @@ var
     ScriptFrame: TScriptExecutorFrame;
     Item: TWorkspaceTabState;
     TabTitle: string;
+    NormR: TRect;
+
+    procedure ApplyWinState(var AItem: TWorkspaceTabState);
+    begin
+      if AWin <> nil then
+      begin
+        AItem.IsFloating := True;
+        NormR := AWin.CurrentNormalBounds;
+        AItem.WinLeft := NormR.Left;
+        AItem.WinTop := NormR.Top;
+        AItem.WinWidth := NormR.Right - NormR.Left;
+        AItem.WinHeight := NormR.Bottom - NormR.Top;
+        AItem.WinMaximized := AWin.IsMaximized;
+      end;
+    end;
+
   begin
     if AControl = nil then
       Exit;
     Item := Default(TWorkspaceTabState);
+    ApplyWinState(Item);
     if AControl is TSqlEditorFrame then
     begin
       Frame := TSqlEditorFrame(AControl);
@@ -2622,6 +2778,7 @@ begin
     end;
     State.LeftPanelVisible := pnlLeft.Visible;
     State.FloatingWindowsMode := FFloatingWindowsMode;
+    State.ActiveDatabaseProfileId := FActiveDatabaseProfileId;
     if pnlLeft.Visible then
       State.LeftPanelWidth := pnlLeft.Width
     else
@@ -2659,7 +2816,8 @@ begin
       for I := 0 to FFloatingForms.Count - 1 do
         SaveControlToState(
           TInternalFloatingWindow(FFloatingForms[I]).ContentFrame,
-          TInternalFloatingWindow(FFloatingForms[I]).OriginalTitle
+          TInternalFloatingWindow(FFloatingForms[I]).OriginalTitle,
+          TInternalFloatingWindow(FFloatingForms[I])
         );
     end;
 
@@ -3384,6 +3542,12 @@ begin
   if (csDestroying in ComponentState) or (FindEditorTabIndex(ATab) < 0) then
     Exit;
 
+  for I := 0 to ATab.ControlCount - 1 do
+  begin
+    if ATab.Controls[I] is TSqlEditorFrame then
+      RecordClosedSqlFrame(ATab.Controls[I], StripEditorTabCloseSuffix(ATab.Caption));
+  end;
+
   ATab.Free;
   Result := True;
 end;
@@ -3439,18 +3603,21 @@ begin
         FloatWin := TInternalFloatingWindow(FFloatingForms[I]);
         if CanCloseEditorFrame(FloatWin.ContentFrame, nil) then
         begin
+          RecordClosedSqlFrame(FloatWin.ContentFrame, FloatWin.OriginalTitle);
           FFloatingForms.Remove(FloatWin);
           if FActiveFloatingWindow = FloatWin then
             FActiveFloatingWindow := nil;
           FloatWin.OnActivateRequest := nil;
           FloatWin.OnReattachRequest := nil;
           FloatWin.OnCloseRequest := nil;
+          FloatWin.OnMinimizeChanged := nil;
           FloatWin.Free;
         end;
       end;
     end;
   end;
 
+  RebuildWindowBar;
   UpdateWorkspaceHostVisibility;
   TrimProcessMemoryUsage;
 end;
@@ -3462,21 +3629,59 @@ begin
   if pgEditors = nil then
     Exit;
   pgEditors.Visible := (pgEditors.PageCount > 0);
-  if pgEditors.Visible then
+  if (FActiveFloatingWindow <> nil) and (FFloatingForms <> nil) and
+     (FFloatingForms.IndexOf(FActiveFloatingWindow) >= 0) then
   begin
-    pgEditors.SendToBack;
+    if pgEditors.Visible then
+    begin
+      pgEditors.SendToBack;
+      {$IFDEF WINDOWS}
+      if pgEditors.HandleAllocated then
+        LCLIntf.SetWindowPos(pgEditors.Handle, HWND_BOTTOM, 0, 0, 0, 0,
+          SWP_NOACTIVATE or SWP_NOMOVE or SWP_NOSIZE);
+      {$ENDIF}
+    end;
+    for I := 0 to FFloatingForms.Count - 1 do
+      TInternalFloatingWindow(FFloatingForms[I]).BringWindowToTop;
+    FActiveFloatingWindow.BringWindowToTop;
+  end
+  else if pgEditors.Visible then
+  begin
+    pgEditors.HandleNeeded;
+    pgEditors.BringToFront;
     {$IFDEF WINDOWS}
     if pgEditors.HandleAllocated then
-      LCLIntf.SetWindowPos(pgEditors.Handle, HWND_BOTTOM, 0, 0, 0, 0,
+      LCLIntf.SetWindowPos(pgEditors.Handle, HWND_TOP, 0, 0, 0, 0,
         SWP_NOACTIVATE or SWP_NOMOVE or SWP_NOSIZE);
     {$ENDIF}
-  end;
-  if FFloatingForms <> nil then
+  end
+  else if FFloatingForms <> nil then
   begin
     for I := 0 to FFloatingForms.Count - 1 do
       TInternalFloatingWindow(FFloatingForms[I]).BringWindowToTop;
-    if FActiveFloatingWindow <> nil then
-      FActiveFloatingWindow.BringWindowToTop;
+  end;
+end;
+
+procedure TMainForm.BringDockedTabsToFront;
+var
+  I: Integer;
+begin
+  FActiveFloatingWindow := nil;
+  if FFloatingForms <> nil then
+  begin
+    for I := 0 to FFloatingForms.Count - 1 do
+      TInternalFloatingWindow(FFloatingForms[I]).SetActiveVisual(False);
+  end;
+  UpdateWindowBarStyles;
+  if (pgEditors <> nil) and pgEditors.Visible then
+  begin
+    pgEditors.HandleNeeded;
+    pgEditors.BringToFront;
+    {$IFDEF WINDOWS}
+    if pgEditors.HandleAllocated then
+      LCLIntf.SetWindowPos(pgEditors.Handle, HWND_TOP, 0, 0, 0, 0,
+        SWP_NOACTIVATE or SWP_NOMOVE or SWP_NOSIZE);
+    {$ENDIF}
   end;
 end;
 
@@ -3487,9 +3692,18 @@ var
 begin
   if (AWin = nil) or (FFloatingForms = nil) or (FFloatingForms.IndexOf(AWin) < 0) then
     Exit;
-  FFloatingForms.Remove(AWin);
-  FFloatingForms.Add(AWin);
-  FActiveFloatingWindow := AWin;
+  if FActiveFloatingWindow <> AWin then
+  begin
+    FFloatingForms.Remove(AWin);
+    FFloatingForms.Add(AWin);
+    FActiveFloatingWindow := AWin;
+    for I := 0 to FFloatingForms.Count - 1 do
+    begin
+      Item := TInternalFloatingWindow(FFloatingForms[I]);
+      Item.SetActiveVisual(Item = AWin);
+    end;
+    UpdateWindowBarStyles;
+  end;
   if (pgEditors <> nil) and pgEditors.Visible then
   begin
     pgEditors.SendToBack;
@@ -3499,11 +3713,6 @@ begin
         SWP_NOACTIVATE or SWP_NOMOVE or SWP_NOSIZE);
     {$ENDIF}
   end;
-  for I := 0 to FFloatingForms.Count - 1 do
-  begin
-    Item := TInternalFloatingWindow(FFloatingForms[I]);
-    Item.SetActiveVisual(Item = AWin);
-  end;
   AWin.BringWindowToTop;
 end;
 
@@ -3511,22 +3720,57 @@ procedure TMainForm.HandleMainFormActivate(Sender: TObject);
 begin
   if (FActiveFloatingWindow <> nil) and (FFloatingForms <> nil) and
      (FFloatingForms.IndexOf(FActiveFloatingWindow) >= 0) then
-    FActiveFloatingWindow.BringWindowToTop;
+    UpdateWorkspaceHostVisibility
+  else if (pgEditors <> nil) and pgEditors.Visible then
+    BringDockedTabsToFront;
+end;
+
+procedure TMainForm.HandleAppUserInput(Sender: TObject; Msg: Cardinal);
+var
+  Ctrl: TControl;
+begin
+  if (csDestroying in ComponentState) or FRestoringWorkspace or
+     (not (Msg in [LM_LBUTTONDOWN, LM_RBUTTONDOWN, LM_MBUTTONDOWN])) then
+    Exit;
+
+  if Sender is TControl then
+    Ctrl := TControl(Sender)
+  else
+    Ctrl := FindDragTarget(Mouse.CursorPos, True);
+
+  while Ctrl <> nil do
+  begin
+    if Ctrl is TInternalFloatingWindow then
+    begin
+      ActivateFloatingWindow(TInternalFloatingWindow(Ctrl));
+      Exit;
+    end;
+    if Ctrl = pgEditors then
+    begin
+      BringDockedTabsToFront;
+      Exit;
+    end;
+    Ctrl := Ctrl.Parent;
+  end;
 end;
 
 procedure TMainForm.HandleScreenActiveControlChanged(Sender: TObject; LastControl: TControl);
 var
   Cur: TWinControl;
 begin
-  if (csDestroying in ComponentState) or (Screen = nil) then
+  if (csDestroying in ComponentState) or FRestoringWorkspace or (Screen = nil) then
     Exit;
   Cur := Screen.ActiveControl;
   while Cur <> nil do
   begin
     if Cur is TInternalFloatingWindow then
     begin
-      if FActiveFloatingWindow <> TInternalFloatingWindow(Cur) then
-        ActivateFloatingWindow(TInternalFloatingWindow(Cur));
+      ActivateFloatingWindow(TInternalFloatingWindow(Cur));
+      Exit;
+    end;
+    if Cur = pgEditors then
+    begin
+      BringDockedTabsToFront;
       Exit;
     end;
     Cur := Cur.Parent;
@@ -3574,14 +3818,20 @@ begin
     HostParent := pnlMain;
 
   FloatWin := TInternalFloatingWindow.CreateInternal(Self, HostParent, Title, TargetFrame, FFloatingForms.Count);
+  FloatWin.SetAccentColor(ResolveFrameAccentColor(TargetFrame));
   FloatWin.OnActivateRequest := @HandleFloatingActivate;
   FloatWin.OnReattachRequest := @HandleFloatingReattach;
   FloatWin.OnCloseRequest := @HandleFloatingCloseRequest;
+  FloatWin.OnMinimizeChanged := @HandleFloatingMinimizeChanged;
   FFloatingForms.Add(FloatWin);
 
   ATab.Free;
+  RebuildWindowBar;
   UpdateWorkspaceHostVisibility;
   ActivateFloatingWindow(FloatWin);
+  if (not FRestoringWorkspace) and Showing and Visible and
+     (TargetFrame is TSqlEditorFrame) and TSqlEditorFrame(TargetFrame).SynEdit1.CanSetFocus then
+    TSqlEditorFrame(TargetFrame).SynEdit1.SetFocus;
 end;
 
 procedure TMainForm.HandleFloatingReattach(Sender: TObject);
@@ -3624,11 +3874,15 @@ begin
   FloatWin.OnActivateRequest := nil;
   FloatWin.OnReattachRequest := nil;
   FloatWin.OnCloseRequest := nil;
+  FloatWin.OnMinimizeChanged := nil;
   FloatWin.Free;
 
   if (FActiveFloatingWindow = nil) and (FFloatingForms.Count > 0) then
     ActivateFloatingWindow(TInternalFloatingWindow(FFloatingForms[FFloatingForms.Count - 1]));
+  RebuildWindowBar;
+  ArrangeMinimizedFloatingWindows;
   UpdateWorkspaceHostVisibility;
+  BringDockedTabsToFront;
 end;
 
 procedure TMainForm.HandleFloatingCloseRequest(Sender: TObject);
@@ -3643,12 +3897,14 @@ begin
   if (FloatWin.ContentFrame <> nil) and (not CanCloseEditorFrame(FloatWin.ContentFrame, nil)) then
     Exit;
 
+  RecordClosedSqlFrame(FloatWin.ContentFrame, FloatWin.OriginalTitle);
   FFloatingForms.Remove(FloatWin);
   if FActiveFloatingWindow = FloatWin then
     FActiveFloatingWindow := nil;
   FloatWin.OnActivateRequest := nil;
   FloatWin.OnReattachRequest := nil;
   FloatWin.OnCloseRequest := nil;
+  FloatWin.OnMinimizeChanged := nil;
   Forms.Application.QueueAsyncCall(@HandleDeferredFreeFloating, PtrInt(FloatWin));
 end;
 
@@ -3662,8 +3918,499 @@ begin
   FloatWin.Free;
   if (FActiveFloatingWindow = nil) and (FFloatingForms <> nil) and (FFloatingForms.Count > 0) then
     ActivateFloatingWindow(TInternalFloatingWindow(FFloatingForms[FFloatingForms.Count - 1]));
+  RebuildWindowBar;
+  ArrangeMinimizedFloatingWindows;
   UpdateWorkspaceHostVisibility;
   TrimProcessMemoryUsage;
+end;
+
+procedure TMainForm.HandleFloatingMinimizeChanged(Sender: TObject);
+begin
+  ArrangeMinimizedFloatingWindows;
+  UpdateWindowBarStyles;
+end;
+
+procedure TMainForm.pnlWorkspaceHostResize(Sender: TObject);
+begin
+  ArrangeMinimizedFloatingWindows;
+end;
+
+procedure TMainForm.ArrangeMinimizedFloatingWindows;
+var
+  I, XPos, YPos, HostW, HostH: Integer;
+  Win: TInternalFloatingWindow;
+begin
+  if (FFloatingForms = nil) or (pnlWorkspaceHost = nil) then
+    Exit;
+  HostW := pnlWorkspaceHost.ClientWidth;
+  HostH := pnlWorkspaceHost.ClientHeight;
+  if (HostW <= 0) or (HostH <= 0) then
+    Exit;
+
+  XPos := 8;
+  YPos := Max(0, HostH - 40);
+  for I := 0 to FFloatingForms.Count - 1 do
+  begin
+    Win := TInternalFloatingWindow(FFloatingForms[I]);
+    if Win.IsMinimized then
+    begin
+      if (XPos + 220 > HostW) and (XPos > 8) then
+      begin
+        XPos := 8;
+        YPos := Max(0, YPos - 38);
+      end;
+      Win.SetMinimizedPosition(XPos, YPos, 220, 34);
+      Inc(XPos, 226);
+    end;
+  end;
+end;
+
+procedure TMainForm.ArrangeFloatingCascade;
+var
+  I, HostW, HostH, W, H, Offset, L, T: Integer;
+  Win: TInternalFloatingWindow;
+begin
+  if (FFloatingForms = nil) or (FFloatingForms.Count = 0) or (pnlWorkspaceHost = nil) then
+    Exit;
+  HostW := Max(360, pnlWorkspaceHost.ClientWidth);
+  HostH := Max(240, pnlWorkspaceHost.ClientHeight);
+  W := Max(320, HostW - 80);
+  H := Max(220, HostH - 60);
+  for I := 0 to FFloatingForms.Count - 1 do
+  begin
+    Win := TInternalFloatingWindow(FFloatingForms[I]);
+    Win.RestoreFromMinimized;
+    if Win.IsMaximized then
+      Win.ToggleMaximize;
+    Offset := (I mod 8) * 26;
+    L := Min(8 + Offset, Max(0, HostW - W));
+    T := Min(8 + Offset, Max(0, HostH - H));
+    Win.ApplySavedBounds(L, T, W, H, False);
+    Win.BringWindowToTop;
+  end;
+  UpdateWindowBarStyles;
+end;
+
+procedure TMainForm.ArrangeFloatingTile(const AHorizontal: Boolean);
+var
+  I, Count, Cols, Rows, HostW, HostH, CellW, CellH, R, C, L, T, W, H: Integer;
+  Win: TInternalFloatingWindow;
+begin
+  if (FFloatingForms = nil) or (FFloatingForms.Count = 0) or (pnlWorkspaceHost = nil) then
+    Exit;
+  Count := FFloatingForms.Count;
+  HostW := Max(340, pnlWorkspaceHost.ClientWidth);
+  HostH := Max(220, pnlWorkspaceHost.ClientHeight);
+
+  if Count = 1 then
+  begin
+    Cols := 1;
+    Rows := 1;
+  end
+  else if AHorizontal then
+  begin
+    Cols := 1;
+    Rows := Count;
+  end
+  else
+  begin
+    Cols := Ceil(Sqrt(Count));
+    Rows := Ceil(Count / Cols);
+  end;
+
+  CellW := Max(260, HostW div Cols);
+  CellH := Max(180, HostH div Rows);
+  for I := 0 to Count - 1 do
+  begin
+    Win := TInternalFloatingWindow(FFloatingForms[I]);
+    Win.RestoreFromMinimized;
+    if Win.IsMaximized then
+      Win.ToggleMaximize;
+    R := I div Cols;
+    C := I mod Cols;
+    L := C * CellW;
+    T := R * CellH;
+    if C = Cols - 1 then
+      W := HostW - L
+    else
+      W := CellW;
+    if R = Rows - 1 then
+      H := HostH - T
+    else
+      H := CellH;
+    Win.Align := alNone;
+    Win.SetBounds(L, T, Max(240, W), Max(160, H));
+  end;
+  UpdateWindowBarStyles;
+end;
+
+procedure TMainForm.ReattachAllFloatingWindows;
+var
+  I: Integer;
+begin
+  if FFloatingForms = nil then
+    Exit;
+  for I := FFloatingForms.Count - 1 downto 0 do
+    HandleDeferredReattach(PtrInt(FFloatingForms[I]));
+end;
+
+procedure TMainForm.RebuildWindowBar;
+var
+  I: Integer;
+  Win: TInternalFloatingWindow;
+  Btn: TButton;
+begin
+  if (pnlWindowBar = nil) or (pnlWindowBarTabs = nil) then
+    Exit;
+
+  while pnlWindowBarTabs.ControlCount > 0 do
+    pnlWindowBarTabs.Controls[0].Free;
+
+  if (FFloatingForms = nil) or (FFloatingForms.Count = 0) then
+  begin
+    pnlWindowBar.Visible := False;
+    Exit;
+  end;
+
+  for I := FFloatingForms.Count - 1 downto 0 do
+  begin
+    Win := TInternalFloatingWindow(FFloatingForms[I]);
+    Btn := TButton.Create(pnlWindowBarTabs);
+    Btn.Parent := pnlWindowBarTabs;
+    Btn.Align := alLeft;
+    Btn.AutoSize := True;
+    Btn.Constraints.MinWidth := 90;
+    Btn.Constraints.MaxWidth := 210;
+    Btn.BorderSpacing.Around := 2;
+    Btn.Caption := Win.GetHostTitle;
+    Btn.Hint := Win.GetHostTitle;
+    Btn.ShowHint := True;
+    Btn.Tag := PtrInt(Win);
+    if Win = FActiveFloatingWindow then
+      Btn.Font.Style := [fsBold]
+    else
+      Btn.Font.Style := [];
+    Btn.OnClick := @WindowBarButtonClick;
+  end;
+
+  pnlWindowBar.Visible := True;
+end;
+
+procedure TMainForm.UpdateWindowBarStyles;
+var
+  I: Integer;
+  Btn: TButton;
+  Win: TInternalFloatingWindow;
+begin
+  if pnlWindowBarTabs = nil then
+    Exit;
+  for I := 0 to pnlWindowBarTabs.ControlCount - 1 do
+  begin
+    if pnlWindowBarTabs.Controls[I] is TButton then
+    begin
+      Btn := TButton(pnlWindowBarTabs.Controls[I]);
+      Win := TInternalFloatingWindow(Btn.Tag);
+      if (FFloatingForms <> nil) and (FFloatingForms.IndexOf(Win) >= 0) then
+      begin
+        Btn.Caption := Win.GetHostTitle;
+        if Win = FActiveFloatingWindow then
+          Btn.Font.Style := [fsBold]
+        else
+          Btn.Font.Style := [];
+      end;
+    end;
+  end;
+end;
+
+procedure TMainForm.WindowBarButtonClick(Sender: TObject);
+begin
+  if Sender is TButton then
+    Forms.Application.QueueAsyncCall(@HandleDeferredWindowBarActivate, TButton(Sender).Tag);
+end;
+
+procedure TMainForm.HandleDeferredWindowBarActivate(Data: PtrInt);
+var
+  Win: TInternalFloatingWindow;
+begin
+  if csDestroying in ComponentState then
+    Exit;
+  Win := TInternalFloatingWindow(Data);
+  if (FFloatingForms <> nil) and (FFloatingForms.IndexOf(Win) >= 0) then
+  begin
+    Win.RestoreFromMinimized;
+    ActivateFloatingWindow(Win);
+  end;
+end;
+
+procedure TMainForm.RebuildWindowsMenu(Sender: TObject);
+var
+  I: Integer;
+  HasFloats: Boolean;
+  Win: TInternalFloatingWindow;
+  Item: TMenuItem;
+begin
+  if miWindowsMenu = nil then
+    Exit;
+  miWindowsMenu.Clear;
+  HasFloats := (FFloatingForms <> nil) and (FFloatingForms.Count > 0);
+
+  miWinCascade := TMenuItem.Create(miWindowsMenu);
+  miWinCascade.Caption := 'Organizar em Cascata';
+  miWinCascade.Enabled := HasFloats;
+  miWinCascade.OnClick := @miWinCascadeClick;
+  miWindowsMenu.Add(miWinCascade);
+
+  miWinTileV := TMenuItem.Create(miWindowsMenu);
+  miWinTileV.Caption := 'Lado a Lado (Grade)';
+  miWinTileV.Enabled := HasFloats;
+  miWinTileV.OnClick := @miWinTileVClick;
+  miWindowsMenu.Add(miWinTileV);
+
+  miWinTileH := TMenuItem.Create(miWindowsMenu);
+  miWinTileH.Caption := 'Empilhar Horizontalmente';
+  miWinTileH.Enabled := HasFloats;
+  miWinTileH.OnClick := @miWinTileHClick;
+  miWindowsMenu.Add(miWinTileH);
+
+  miWinReattachAll := TMenuItem.Create(miWindowsMenu);
+  miWinReattachAll.Caption := 'Reacoplar Todas nas Abas';
+  miWinReattachAll.Enabled := HasFloats;
+  miWinReattachAll.OnClick := @miWinReattachAllClick;
+  miWindowsMenu.Add(miWinReattachAll);
+
+  if HasFloats then
+  begin
+    Item := TMenuItem.Create(miWindowsMenu);
+    Item.Caption := '-';
+    miWindowsMenu.Add(Item);
+
+    for I := 0 to FFloatingForms.Count - 1 do
+    begin
+      Win := TInternalFloatingWindow(FFloatingForms[I]);
+      Item := TMenuItem.Create(miWindowsMenu);
+      Item.Caption := Win.GetHostTitle;
+      Item.Checked := (Win = FActiveFloatingWindow);
+      Item.Tag := PtrInt(Win);
+      Item.OnClick := @miWinActivateItemClick;
+      miWindowsMenu.Add(Item);
+    end;
+  end;
+end;
+
+procedure TMainForm.miWinCascadeClick(Sender: TObject);
+begin
+  ArrangeFloatingCascade;
+end;
+
+procedure TMainForm.miWinTileHClick(Sender: TObject);
+begin
+  ArrangeFloatingTile(True);
+end;
+
+procedure TMainForm.miWinTileVClick(Sender: TObject);
+begin
+  ArrangeFloatingTile(False);
+end;
+
+procedure TMainForm.miWinReattachAllClick(Sender: TObject);
+begin
+  ReattachAllFloatingWindows;
+end;
+
+procedure TMainForm.miWinActivateItemClick(Sender: TObject);
+var
+  Win: TInternalFloatingWindow;
+begin
+  if not (Sender is TMenuItem) then
+    Exit;
+  Win := TInternalFloatingWindow(TMenuItem(Sender).Tag);
+  if (FFloatingForms <> nil) and (FFloatingForms.IndexOf(Win) >= 0) then
+  begin
+    Win.RestoreFromMinimized;
+    ActivateFloatingWindow(Win);
+  end;
+end;
+
+function TMainForm.ResolveFrameAccentColor(const AControl: TControl): TColor;
+var
+  ProfId: string;
+  Prof: TConnectionProfile;
+begin
+  Result := 0;
+  ProfId := '';
+  if AControl is TSqlEditorFrame then
+    ProfId := TSqlEditorFrame(AControl).ActiveProfileId
+  else if AControl is TTableEditorFrame then
+    ProfId := TTableEditorFrame(AControl).ProfileId
+  else if AControl is TObjectEditorFrame then
+    ProfId := TObjectEditorFrame(AControl).ProfileId
+  else if AControl is TDatabaseMonitorFrame then
+    ProfId := TDatabaseMonitorFrame(AControl).ActiveProfileId
+  else if AControl is TDatabaseComparerFrame then
+    ProfId := TDatabaseComparerFrame(AControl).SourceProfileId
+  else if AControl is TScriptExecutorFrame then
+    ProfId := TScriptExecutorFrame(AControl).ActiveProfileId;
+
+  if Trim(ProfId) <> '' then
+  begin
+    Prof := ResolveProfileById(ProfId);
+    if Prof <> nil then
+      Result := TColor(Prof.EnvironmentTextColor);
+  end;
+end;
+
+procedure TMainForm.miToolQuickOpenClick(Sender: TObject);
+begin
+  OpenQuickObjectSearch;
+end;
+
+procedure TMainForm.miMenuReopenTabClick(Sender: TObject);
+begin
+  ReopenLastClosedSqlTab;
+end;
+
+procedure TMainForm.OpenQuickObjectSearch;
+var
+  Items: TQuickObjectItemArray;
+  Count: Integer;
+  Node: TTreeNode;
+  Data: TExplorerNodeData;
+  ActiveProf: TConnectionProfile;
+  ScopeProfileId, ScopeLabel: string;
+  SelectedItem: TQuickObjectItem;
+
+  procedure AddObj(const AData: TExplorerNodeData; const AIncludeDbLabel: Boolean);
+  begin
+    if Count >= Length(Items) then
+    begin
+      if Length(Items) = 0 then
+        SetLength(Items, 128)
+      else
+        SetLength(Items, Length(Items) * 2);
+    end;
+    Items[Count].Profile := AData.Profile;
+    Items[Count].Kind := AData.Category;
+    Items[Count].Name := AData.ObjectName;
+    if AIncludeDbLabel and (AData.Profile <> nil) then
+      Items[Count].DatabaseLabel := AData.Profile.Name
+    else
+      Items[Count].DatabaseLabel := '';
+    Inc(Count);
+  end;
+
+begin
+  if tvConnections = nil then
+    Exit;
+
+  ActiveProf := ActiveDatabaseProfile;
+  if ActiveProf = nil then
+    ActiveProf := SelectedProfile;
+
+  ScopeProfileId := '';
+  if ActiveProf <> nil then
+  begin
+    ScopeProfileId := ActiveProf.Id;
+    ScopeLabel := Format('Escopo: %s', [ActiveProf.Name]);
+    EnsureActiveDatabaseLoaded(ScopeProfileId);
+  end
+  else
+    ScopeLabel := 'Escopo: todos os bancos carregados no navegador';
+
+  SetLength(Items, 0);
+  Count := 0;
+  Node := tvConnections.Items.GetFirstNode;
+  while Node <> nil do
+  begin
+    if Node.Data <> nil then
+    begin
+      Data := TExplorerNodeData(Node.Data);
+      if (Data.Kind = enkObject) and (Data.Profile <> nil) and
+         ((ScopeProfileId = '') or SameText(Data.Profile.Id, ScopeProfileId)) then
+        AddObj(Data, ScopeProfileId = '');
+    end;
+    Node := Node.GetNext;
+  end;
+  SetLength(Items, Count);
+
+  if Count = 0 then
+  begin
+    MessageDlg('Ir para Objeto', 'Nenhum objeto carregado para pesquisar. Selecione ou expanda um banco no navegador.', mtInformation, [mbOK], 0);
+    Exit;
+  end;
+
+  if TQuickObjectSearchForm.Execute(Items, ScopeLabel, SelectedItem) then
+    HandleOpenTableDependency(SelectedItem.Profile, SelectedItem.Kind, SelectedItem.Name);
+end;
+
+procedure TMainForm.RecordClosedSqlFrame(const AControl: TControl; const ATitle: string);
+var
+  Frame: TSqlEditorFrame;
+  Item: TWorkspaceTabState;
+  Idx, I: Integer;
+begin
+  if not (AControl is TSqlEditorFrame) then
+    Exit;
+  Frame := TSqlEditorFrame(AControl);
+  Item := Default(TWorkspaceTabState);
+  Item.Kind := wtkSql;
+  Item.Title := Trim(Frame.BaseTabCaption);
+  if Item.Title = '' then
+    Item.Title := ATitle;
+  Item.ProfileId := Frame.ActiveProfileId;
+  Item.SqlText := Frame.SqlText;
+  Item.BatchSize := Frame.BatchSizeText;
+  Item.MemoryLimit := Frame.MemoryLimitText;
+  Item.AutoCommit := Frame.AutoCommit;
+  Item.CaretX := Frame.SynEdit1.CaretX;
+  Item.CaretY := Frame.SynEdit1.CaretY;
+  Item.TopLine := Frame.SynEdit1.TopLine;
+
+  if Length(FClosedSqlTabs) >= 20 then
+  begin
+    for I := 0 to High(FClosedSqlTabs) - 1 do
+      FClosedSqlTabs[I] := FClosedSqlTabs[I + 1];
+    FClosedSqlTabs[High(FClosedSqlTabs)] := Item;
+  end
+  else
+  begin
+    Idx := Length(FClosedSqlTabs);
+    SetLength(FClosedSqlTabs, Idx + 1);
+    FClosedSqlTabs[Idx] := Item;
+  end;
+
+  if miMenuReopenTab <> nil then
+    miMenuReopenTab.Enabled := Length(FClosedSqlTabs) > 0;
+end;
+
+procedure TMainForm.ReopenLastClosedSqlTab;
+var
+  Item: TWorkspaceTabState;
+  OverrideProf: TConnectionProfile;
+  Frame: TSqlEditorFrame;
+begin
+  if Length(FClosedSqlTabs) = 0 then
+    Exit;
+
+  Item := FClosedSqlTabs[High(FClosedSqlTabs)];
+  SetLength(FClosedSqlTabs, High(FClosedSqlTabs));
+  if miMenuReopenTab <> nil then
+    miMenuReopenTab.Enabled := Length(FClosedSqlTabs) > 0;
+
+  OverrideProf := nil;
+  if Pos('::', Item.ProfileId) > 0 then
+    OverrideProf := ResolveProfileById(Item.ProfileId);
+  Frame := OpenNewEditorTab(Item.ProfileId, Item.Title, OverrideProf);
+  if Frame <> nil then
+  begin
+    Frame.SetSqlText(Item.SqlText);
+    Frame.SetBatchSizeText(Item.BatchSize);
+    Frame.SetMemoryLimitText(Item.MemoryLimit);
+    Frame.SetAutoCommit(Item.AutoCommit);
+    if (Item.CaretY >= 1) and (Item.CaretX >= 1) then
+      Frame.SynEdit1.CaretXY := Point(Item.CaretX, Item.CaretY);
+    if Item.TopLine >= 1 then
+      Frame.SynEdit1.TopLine := Item.TopLine;
+  end;
 end;
 
 procedure TMainForm.miTabDetachClick(Sender: TObject);
@@ -3762,6 +4509,7 @@ begin
   TabIdx := pgEditors.IndexOfTabAt(X, Y);
   if (TabIdx < 0) or (TabIdx >= pgEditors.PageCount) then
     Exit;
+  BringDockedTabsToFront;
   if Button = mbMiddle then
   begin
     Forms.Application.QueueAsyncCall(@HandleDeferredCloseTab, PtrInt(pgEditors.Pages[TabIdx]));
@@ -5290,10 +6038,272 @@ begin
   end;
 end;
 
+type
+  TActiveDbLoadResult = class
+  public
+    Gen: Integer;
+    ProfileId: string;
+    ProfileName: string;
+    HasCat: array[TSchemaObjectKind] of Boolean;
+    CatObjects: array[TSchemaObjectKind] of TStringList;
+    ErrorMsg: string;
+    destructor Destroy; override;
+  end;
+
+  TActiveDbLoaderThread = class(TThread)
+  private
+    FBrowseSchema: TBrowseSchemaUseCase;
+    FProfile: TConnectionProfile;
+    FResult: TActiveDbLoadResult;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(
+      const ABrowseSchema: TBrowseSchemaUseCase;
+      const AProfile: TConnectionProfile;
+      const AGen: Integer
+    );
+    destructor Destroy; override;
+  end;
+
+destructor TActiveDbLoadResult.Destroy;
+var
+  Cat: TSchemaObjectKind;
+begin
+  for Cat := Low(TSchemaObjectKind) to High(TSchemaObjectKind) do
+    FreeAndNil(CatObjects[Cat]);
+  inherited Destroy;
+end;
+
+constructor TActiveDbLoaderThread.Create(
+  const ABrowseSchema: TBrowseSchemaUseCase;
+  const AProfile: TConnectionProfile;
+  const AGen: Integer
+);
+begin
+  inherited Create(True);
+  FreeOnTerminate := True;
+  FBrowseSchema := ABrowseSchema;
+  if AProfile <> nil then
+    FProfile := AProfile.Clone
+  else
+    FProfile := nil;
+  FResult := TActiveDbLoadResult.Create;
+  FResult.Gen := AGen;
+  if FProfile <> nil then
+  begin
+    FResult.ProfileId := FProfile.Id;
+    FResult.ProfileName := FProfile.Name;
+  end;
+end;
+
+destructor TActiveDbLoaderThread.Destroy;
+begin
+  FreeAndNil(FProfile);
+  inherited Destroy;
+end;
+
+procedure TActiveDbLoaderThread.Execute;
+var
+  Cat: TSchemaObjectKind;
+begin
+  try
+    if (FBrowseSchema <> nil) and (FProfile <> nil) then
+    begin
+      for Cat := Low(TSchemaObjectKind) to High(TSchemaObjectKind) do
+      begin
+        if Terminated then
+          Exit;
+        if (Cat = sokExceptions) and (FProfile.DatabaseType <> dtFirebird) then
+          Continue;
+        try
+          FResult.CatObjects[Cat] := FBrowseSchema.ListObjects(FProfile, Cat);
+          FResult.HasCat[Cat] := True;
+        except
+          on E: Exception do
+          begin
+            FResult.ErrorMsg := E.Message;
+            Break;
+          end;
+        end;
+      end;
+    end;
+  finally
+    if (MainForm <> nil) and (not (csDestroying in MainForm.ComponentState)) then
+    begin
+      Forms.Application.QueueAsyncCall(@MainForm.HandleActiveDbLoadedAsync, PtrInt(FResult));
+      FResult := nil;
+    end
+    else
+      FreeAndNil(FResult);
+  end;
+end;
+
+procedure TMainForm.EnsureActiveDatabaseLoadedAsync(const AProfileId: string);
+var
+  Node, DbNode, CatNode: TTreeNode;
+  Data, DbData, CatData: TExplorerNodeData;
+  NeedsLoad: Boolean;
+  Worker: TActiveDbLoaderThread;
+begin
+  if (AProfileId = '') or (tvConnections = nil) or (FBrowseSchema = nil) then
+    Exit;
+
+  DbNode := nil;
+  DbData := nil;
+  Node := tvConnections.Items.GetFirstNode;
+  while Node <> nil do
+  begin
+    if Node.Data <> nil then
+    begin
+      Data := TExplorerNodeData(Node.Data);
+      if IsNodeDatabaseSelectable(Data) and SameText(Data.Profile.Id, AProfileId) then
+      begin
+        DbNode := Node;
+        DbData := Data;
+        Break;
+      end;
+    end;
+    Node := Node.GetNext;
+  end;
+
+  if (DbNode = nil) or (DbData = nil) or (DbData.Profile = nil) then
+    Exit;
+
+  NeedsLoad := not DbData.Loaded;
+  if not NeedsLoad then
+  begin
+    CatNode := DbNode.GetFirstChild;
+    while CatNode <> nil do
+    begin
+      if CatNode.Data <> nil then
+      begin
+        CatData := TExplorerNodeData(CatNode.Data);
+        if (CatData.Kind = enkCategory) and (not CatData.Loaded) then
+        begin
+          NeedsLoad := True;
+          Break;
+        end;
+      end;
+      CatNode := CatNode.GetNextSibling;
+    end;
+  end;
+
+  if not NeedsLoad then
+    Exit;
+
+  Inc(FActiveDbLoadGen);
+  StatusBar1.SimpleText := Format('Carregando objetos de %s em segundo plano...', [DbData.Profile.Name]);
+  Worker := TActiveDbLoaderThread.Create(FBrowseSchema, DbData.Profile, FActiveDbLoadGen);
+  Worker.Start;
+end;
+
+procedure TMainForm.HandleActiveDbLoadedAsync(Data: PtrInt);
+var
+  ResObj: TActiveDbLoadResult;
+  Node, DbNode, CatNode: TTreeNode;
+  NodeData, DbData, CatData: TExplorerNodeData;
+  Cat: TSchemaObjectKind;
+  Objects: TStringList;
+  I: Integer;
+begin
+  ResObj := TActiveDbLoadResult(Data);
+  if ResObj = nil then
+    Exit;
+  try
+    if (csDestroying in ComponentState) or (ResObj.Gen <> FActiveDbLoadGen) or (tvConnections = nil) then
+      Exit;
+
+    DbNode := nil;
+    DbData := nil;
+    Node := tvConnections.Items.GetFirstNode;
+    while Node <> nil do
+    begin
+      if Node.Data <> nil then
+      begin
+        NodeData := TExplorerNodeData(Node.Data);
+        if IsNodeDatabaseSelectable(NodeData) and SameText(NodeData.Profile.Id, ResObj.ProfileId) then
+        begin
+          DbNode := Node;
+          DbData := NodeData;
+          Break;
+        end;
+      end;
+      Node := Node.GetNext;
+    end;
+
+    if (DbNode = nil) or (DbData = nil) or (DbData.Profile = nil) then
+      Exit;
+
+    tvConnections.Items.BeginUpdate;
+    try
+      if not DbData.Loaded then
+      begin
+        DbNode.DeleteChildren;
+        for Cat := Low(TSchemaObjectKind) to High(TSchemaObjectKind) do
+        begin
+          if (Cat = sokExceptions) and (DbData.Profile.DatabaseType <> dtFirebird) then
+            Continue;
+          CatNode := tvConnections.Items.AddChildObject(
+            DbNode,
+            SchemaObjectKindToStr(Cat),
+            CreateNodeData(enkCategory, DbData.Profile, Cat)
+          );
+          CatNode.HasChildren := True;
+        end;
+        DbData.Loaded := True;
+      end;
+
+      CatNode := DbNode.GetFirstChild;
+      while CatNode <> nil do
+      begin
+        if CatNode.Data <> nil then
+        begin
+          CatData := TExplorerNodeData(CatNode.Data);
+          if (CatData.Kind = enkCategory) and (not CatData.Loaded) and ResObj.HasCat[CatData.Category] then
+          begin
+            Objects := ResObj.CatObjects[CatData.Category];
+            if Objects <> nil then
+            begin
+              CatNode.DeleteChildren;
+              for I := 0 to Objects.Count - 1 do
+              begin
+                tvConnections.Items.AddChildObject(
+                  CatNode,
+                  FormatExplorerObjectCaption(Objects[I], Objects.Objects[I]),
+                  CreateNodeData(enkObject, CatData.Profile, CatData.Category, Objects[I])
+                );
+              end;
+              CatNode.Text := Format('%s (%d)', [SchemaObjectKindToStr(CatData.Category), Objects.Count]);
+              CatData.TotalCount := Objects.Count;
+              CatData.Loaded := True;
+            end;
+          end;
+        end;
+        CatNode := CatNode.GetNextSibling;
+      end;
+    finally
+      tvConnections.Items.EndUpdate;
+    end;
+
+    UpdateActiveDatabaseVisuals;
+    if (edtTreeFilter <> nil) and (Trim(edtTreeFilter.Text) <> '') then
+      ApplyTreeFilter;
+
+    if ResObj.ErrorMsg <> '' then
+      StatusBar1.SimpleText := Format('Banco ativo: %s (aviso ao carregar: %s)', [ResObj.ProfileName, ResObj.ErrorMsg])
+    else
+      StatusBar1.SimpleText := Format('Banco ativo: %s (objetos carregados; SQL e pesquisa usarão apenas este banco)', [ResObj.ProfileName]);
+  finally
+    ResObj.Free;
+  end;
+end;
+
 procedure TMainForm.ToggleActiveDatabase(const AProfile: TConnectionProfile);
 var
   ActiveProf: TConnectionProfile;
 begin
+  Inc(FActiveDbLoadGen);
   if AProfile = nil then
     FActiveDatabaseProfileId := ''
   else if SameText(FActiveDatabaseProfileId, AProfile.Id) then
@@ -5301,16 +6311,16 @@ begin
   else
     FActiveDatabaseProfileId := AProfile.Id;
 
-  if FActiveDatabaseProfileId <> '' then
-    EnsureActiveDatabaseLoaded(FActiveDatabaseProfileId);
-
   UpdateActiveDatabaseVisuals;
   if (edtTreeFilter <> nil) and (Trim(edtTreeFilter.Text) <> '') then
     ApplyTreeFilter;
 
   ActiveProf := ActiveDatabaseProfile;
   if ActiveProf <> nil then
-    StatusBar1.SimpleText := Format('Banco ativo: %s (SQL e pesquisa usarão apenas este banco)', [ActiveProf.Name])
+  begin
+    StatusBar1.SimpleText := Format('Banco ativo: %s (SQL e pesquisa usarão apenas este banco)', [ActiveProf.Name]);
+    EnsureActiveDatabaseLoadedAsync(FActiveDatabaseProfileId);
+  end
   else
     StatusBar1.SimpleText := 'Nenhum banco ativo fixado.';
 end;
@@ -5578,421 +6588,6 @@ begin
       'DDL: ' + AOperationTitle,
       ''
     );
-end;
-
-{ TInternalFloatingWindow }
-
-constructor TInternalFloatingWindow.CreateInternal(
-  AOwner: TComponent;
-  AParentHost: TWinControl;
-  const ATitle: string;
-  const AFrame: TFrame;
-  const ACascadeIndex: Integer
-);
-var
-  HostW, HostH, W, H, Offset, L, T: Integer;
-begin
-  inherited Create(AOwner);
-  FOriginalTitle := ATitle;
-  FContentFrame := AFrame;
-  Parent := AParentHost;
-  BevelOuter := bvNone;
-  BorderWidth := 4;
-  DoubleBuffered := True;
-  ControlStyle := ControlStyle - [csSetCaption];
-
-  HostW := 800;
-  HostH := 560;
-  if AParentHost <> nil then
-  begin
-    if AParentHost.ClientWidth > 0 then
-      HostW := AParentHost.ClientWidth;
-    if AParentHost.ClientHeight > 0 then
-      HostH := AParentHost.ClientHeight;
-  end;
-
-  W := Min(Max(620, HostW - 60), Max(340, HostW - 20));
-  H := Min(Max(460, HostH - 50), Max(240, HostH - 20));
-  Offset := (ACascadeIndex mod 7) * 28;
-  L := Min(12 + Offset, Max(4, HostW - W - 8));
-  T := Min(12 + Offset, Max(4, HostH - H - 8));
-  SetBounds(L, T, W, H);
-
-  pnlTitleBar := TPanel.Create(Self);
-  pnlTitleBar.Parent := Self;
-  pnlTitleBar.Align := alTop;
-  pnlTitleBar.Height := 28;
-  pnlTitleBar.BevelOuter := bvNone;
-  pnlTitleBar.Color := $003B2A1E;
-  pnlTitleBar.OnMouseDown := @TitleBarMouseDown;
-  pnlTitleBar.OnMouseMove := @TitleBarMouseMove;
-  pnlTitleBar.OnMouseUp := @TitleBarMouseUp;
-  pnlTitleBar.OnDblClick := @TitleBarDblClick;
-
-  btnCloseWin := TSpeedButton.Create(Self);
-  btnCloseWin.Parent := pnlTitleBar;
-  btnCloseWin.Align := alRight;
-  btnCloseWin.Width := 28;
-  btnCloseWin.Flat := True;
-  btnCloseWin.ShowHint := True;
-  btnCloseWin.Hint := 'Fechar janela';
-  btnCloseWin.Caption := '×';
-  btnCloseWin.Font.Style := [fsBold];
-  btnCloseWin.Font.Color := clWhite;
-  btnCloseWin.OnClick := @btnCloseWinClick;
-
-  btnDockBack := TSpeedButton.Create(Self);
-  btnDockBack.Parent := pnlTitleBar;
-  btnDockBack.Align := alRight;
-  btnDockBack.Width := 38;
-  btnDockBack.Flat := True;
-  btnDockBack.ShowHint := True;
-  btnDockBack.Hint := 'Reacoplar na barra de abas';
-  btnDockBack.Caption := 'Aba';
-  btnDockBack.Font.Color := clWhite;
-  btnDockBack.OnClick := @btnDockBackClick;
-
-  btnMaximize := TSpeedButton.Create(Self);
-  btnMaximize.Parent := pnlTitleBar;
-  btnMaximize.Align := alRight;
-  btnMaximize.Width := 26;
-  btnMaximize.Flat := True;
-  btnMaximize.ShowHint := True;
-  btnMaximize.Hint := 'Maximizar / Restaurar';
-  btnMaximize.Caption := '□';
-  btnMaximize.Font.Color := clWhite;
-  btnMaximize.OnClick := @btnMaximizeClick;
-
-  btnMinimize := TSpeedButton.Create(Self);
-  btnMinimize.Parent := pnlTitleBar;
-  btnMinimize.Align := alRight;
-  btnMinimize.Width := 26;
-  btnMinimize.Flat := True;
-  btnMinimize.ShowHint := True;
-  btnMinimize.Hint := 'Minimizar';
-  btnMinimize.Caption := '_';
-  btnMinimize.Font.Color := clWhite;
-  btnMinimize.OnClick := @btnMinimizeClick;
-
-  lblTitle := TLabel.Create(Self);
-  lblTitle.Parent := pnlTitleBar;
-  lblTitle.Align := alClient;
-  lblTitle.Layout := tlCenter;
-  lblTitle.BorderSpacing.Left := 8;
-  lblTitle.ShowAccelChar := False;
-  lblTitle.Caption := ATitle;
-  lblTitle.Font.Style := [fsBold];
-  lblTitle.Font.Color := clWhite;
-  lblTitle.OnMouseDown := @TitleBarMouseDown;
-  lblTitle.OnMouseMove := @TitleBarMouseMove;
-  lblTitle.OnMouseUp := @TitleBarMouseUp;
-  lblTitle.OnDblClick := @TitleBarDblClick;
-
-  if FContentFrame <> nil then
-  begin
-    if FContentFrame.Owner <> nil then
-      FContentFrame.Owner.RemoveComponent(FContentFrame);
-    Self.InsertComponent(FContentFrame);
-    FContentFrame.Parent := Self;
-    FContentFrame.Align := alClient;
-    FContentFrame.Visible := True;
-  end;
-
-  SetActiveVisual(True);
-end;
-
-procedure TInternalFloatingWindow.CreateWnd;
-begin
-  inherited CreateWnd;
-  {$IFDEF WINDOWS}
-  if HandleAllocated then
-    LCLIntf.SetWindowPos(Handle, HWND_TOP, 0, 0, 0, 0,
-      SWP_NOACTIVATE or SWP_NOMOVE or SWP_NOSIZE);
-  {$ENDIF}
-end;
-
-procedure TInternalFloatingWindow.BringWindowToTop;
-begin
-  HandleNeeded;
-  BringToFront;
-  {$IFDEF WINDOWS}
-  if HandleAllocated then
-    LCLIntf.SetWindowPos(Handle, HWND_TOP, 0, 0, 0, 0,
-      SWP_NOACTIVATE or SWP_NOMOVE or SWP_NOSIZE);
-  {$ENDIF}
-end;
-
-procedure TInternalFloatingWindow.Paint;
-begin
-  if FIsActive then
-  begin
-    Canvas.Brush.Color := $003B2A1E;
-    Canvas.Pen.Color := $002C1E14;
-  end
-  else
-  begin
-    Canvas.Brush.Color := $00DDE4EE;
-    Canvas.Pen.Color := $0094A3B8;
-  end;
-  Canvas.FillRect(ClientRect);
-  Canvas.Rectangle(0, 0, Width, Height);
-end;
-
-procedure TInternalFloatingWindow.SetActiveVisual(const AActive: Boolean);
-var
-  TitleTextColor: TColor;
-begin
-  FIsActive := AActive;
-  if FIsActive then
-  begin
-    pnlTitleBar.Color := $003B2A1E;
-    TitleTextColor := clWhite;
-  end
-  else
-  begin
-    pnlTitleBar.Color := $00DCE3EC;
-    TitleTextColor := $00334155;
-  end;
-  lblTitle.Font.Color := TitleTextColor;
-  btnMinimize.Font.Color := TitleTextColor;
-  btnMaximize.Font.Color := TitleTextColor;
-  btnDockBack.Font.Color := TitleTextColor;
-  btnCloseWin.Font.Color := TitleTextColor;
-  Invalidate;
-end;
-
-function TInternalFloatingWindow.HitTestResizeEdge(const X, Y: Integer): TWinResizeEdge;
-const
-  EDGE = 6;
-var
-  NearL, NearR, NearT, NearB: Boolean;
-begin
-  Result := wreNone;
-  if FIsMaximized or FIsMinimized then
-    Exit;
-  NearL := X <= EDGE;
-  NearR := X >= Width - EDGE;
-  NearT := Y <= EDGE;
-  NearB := Y >= Height - EDGE;
-
-  if NearT and NearL then Result := wreTopLeft
-  else if NearT and NearR then Result := wreTopRight
-  else if NearB and NearL then Result := wreBottomLeft
-  else if NearB and NearR then Result := wreBottomRight
-  else if NearL then Result := wreLeft
-  else if NearR then Result := wreRight
-  else if NearT then Result := wreTop
-  else if NearB then Result := wreBottom;
-end;
-
-procedure TInternalFloatingWindow.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
-begin
-  inherited MouseDown(Button, Shift, X, Y);
-  if Assigned(FOnActivateRequest) then
-    FOnActivateRequest(Self);
-  if Button = mbLeft then
-  begin
-    FResizeEdge := HitTestResizeEdge(X, Y);
-    if FResizeEdge <> wreNone then
-    begin
-      FDragStartMouse := Mouse.CursorPos;
-      FDragStartBounds := BoundsRect;
-    end;
-  end;
-end;
-
-procedure TInternalFloatingWindow.MouseMove(Shift: TShiftState; X, Y: Integer);
-var
-  CurPos: TPoint;
-  DX, DY, NewL, NewT, NewR, NewB, HostW, HostH: Integer;
-  Edge: TWinResizeEdge;
-begin
-  inherited MouseMove(Shift, X, Y);
-  if FResizeEdge <> wreNone then
-  begin
-    CurPos := Mouse.CursorPos;
-    DX := CurPos.X - FDragStartMouse.X;
-    DY := CurPos.Y - FDragStartMouse.Y;
-    NewL := FDragStartBounds.Left;
-    NewT := FDragStartBounds.Top;
-    NewR := FDragStartBounds.Right;
-    NewB := FDragStartBounds.Bottom;
-
-    HostW := 2000;
-    HostH := 2000;
-    if Parent <> nil then
-    begin
-      HostW := Parent.ClientWidth;
-      HostH := Parent.ClientHeight;
-    end;
-
-    if FResizeEdge in [wreLeft, wreTopLeft, wreBottomLeft] then
-      NewL := Min(NewR - 320, Max(0, FDragStartBounds.Left + DX));
-    if FResizeEdge in [wreRight, wreTopRight, wreBottomRight] then
-      NewR := Max(NewL + 320, Min(HostW, FDragStartBounds.Right + DX));
-    if FResizeEdge in [wreTop, wreTopLeft, wreTopRight] then
-      NewT := Min(NewB - 200, Max(0, FDragStartBounds.Top + DY));
-    if FResizeEdge in [wreBottom, wreBottomLeft, wreBottomRight] then
-      NewB := Max(NewT + 200, Min(HostH, FDragStartBounds.Bottom + DY));
-
-    SetBounds(NewL, NewT, NewR - NewL, NewB - NewT);
-    Exit;
-  end;
-
-  Edge := HitTestResizeEdge(X, Y);
-  case Edge of
-    wreLeft, wreRight: Cursor := crSizeWE;
-    wreTop, wreBottom: Cursor := crSizeNS;
-    wreTopLeft, wreBottomRight: Cursor := crSizeNWSE;
-    wreTopRight, wreBottomLeft: Cursor := crSizeNESW;
-  else
-    Cursor := crDefault;
-  end;
-end;
-
-procedure TInternalFloatingWindow.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
-begin
-  inherited MouseUp(Button, Shift, X, Y);
-  FResizeEdge := wreNone;
-end;
-
-procedure TInternalFloatingWindow.TitleBarMouseDown(Sender: TObject; Button: TMouseButton;
-  Shift: TShiftState; X, Y: Integer);
-begin
-  if Assigned(FOnActivateRequest) then
-    FOnActivateRequest(Self);
-  if (Button = mbLeft) and (not FIsMaximized) then
-  begin
-    FDraggingMove := True;
-    FDragStartMouse := Mouse.CursorPos;
-    FDragStartBounds := BoundsRect;
-  end;
-end;
-
-procedure TInternalFloatingWindow.TitleBarMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
-var
-  CurPos: TPoint;
-  NewL, NewT, MaxL, MaxT: Integer;
-begin
-  if not FDraggingMove then
-    Exit;
-  CurPos := Mouse.CursorPos;
-  NewL := FDragStartBounds.Left + (CurPos.X - FDragStartMouse.X);
-  NewT := FDragStartBounds.Top + (CurPos.Y - FDragStartMouse.Y);
-  if Parent <> nil then
-  begin
-    MaxL := Max(0, Parent.ClientWidth - 80);
-    MaxT := Max(0, Parent.ClientHeight - 32);
-    NewL := Max(-Width + 80, Min(MaxL, NewL));
-    NewT := Max(0, Min(MaxT, NewT));
-  end;
-  SetBounds(NewL, NewT, Width, Height);
-end;
-
-procedure TInternalFloatingWindow.TitleBarMouseUp(Sender: TObject; Button: TMouseButton;
-  Shift: TShiftState; X, Y: Integer);
-begin
-  FDraggingMove := False;
-end;
-
-procedure TInternalFloatingWindow.TitleBarDblClick(Sender: TObject);
-begin
-  if FIsMinimized then
-    RestoreFromMinimized
-  else
-    ToggleMaximize;
-end;
-
-procedure TInternalFloatingWindow.ToggleMaximize;
-begin
-  if FIsMinimized then
-    RestoreFromMinimized;
-
-  if not FIsMaximized then
-  begin
-    FRestoreBounds := BoundsRect;
-    Align := alClient;
-    FIsMaximized := True;
-    btnMaximize.Caption := '❐';
-  end
-  else
-  begin
-    Align := alNone;
-    FIsMaximized := False;
-    btnMaximize.Caption := '□';
-    BoundsRect := FRestoreBounds;
-  end;
-end;
-
-procedure TInternalFloatingWindow.ToggleMinimize;
-var
-  HostH: Integer;
-begin
-  if not FIsMinimized then
-  begin
-    if FIsMaximized then
-    begin
-      Align := alNone;
-      FIsMaximized := False;
-      btnMaximize.Caption := '□';
-    end
-    else
-      FRestoreBounds := BoundsRect;
-
-    FIsMinimized := True;
-    if FContentFrame <> nil then
-      FContentFrame.Visible := False;
-    HostH := 560;
-    if (Parent <> nil) and (Parent.ClientHeight > 0) then
-      HostH := Parent.ClientHeight;
-    SetBounds(FRestoreBounds.Left, Max(0, HostH - 40), 240, 36);
-  end
-  else
-    RestoreFromMinimized;
-end;
-
-procedure TInternalFloatingWindow.RestoreFromMinimized;
-begin
-  if not FIsMinimized then
-    Exit;
-  FIsMinimized := False;
-  if FContentFrame <> nil then
-    FContentFrame.Visible := True;
-  BoundsRect := FRestoreBounds;
-end;
-
-function TInternalFloatingWindow.GetHostTitle: string;
-begin
-  Result := lblTitle.Caption;
-end;
-
-procedure TInternalFloatingWindow.SetHostTitle(const ATitle: string);
-begin
-  lblTitle.Caption := ATitle;
-  if Copy(ATitle, Length(ATitle) - Length(' (Executando...)') + 1, Length(' (Executando...)')) <> ' (Executando...)' then
-    FOriginalTitle := ATitle;
-end;
-
-procedure TInternalFloatingWindow.btnMinimizeClick(Sender: TObject);
-begin
-  ToggleMinimize;
-end;
-
-procedure TInternalFloatingWindow.btnMaximizeClick(Sender: TObject);
-begin
-  ToggleMaximize;
-end;
-
-procedure TInternalFloatingWindow.btnDockBackClick(Sender: TObject);
-begin
-  if Assigned(FOnReattachRequest) then
-    FOnReattachRequest(Self);
-end;
-
-procedure TInternalFloatingWindow.btnCloseWinClick(Sender: TObject);
-begin
-  if Assigned(FOnCloseRequest) then
-    FOnCloseRequest(Self);
 end;
 
 end.

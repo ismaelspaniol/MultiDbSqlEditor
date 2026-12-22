@@ -536,7 +536,7 @@ object TableEditorFrame: TTableEditorFrame
           Top = 4
           Width = 657
           Align = alTop
-          AutoSize = True
+          AutoSize = False
           AutoWrap = True
           BevelOuter = bvNone
           BorderSpacing.Around = 4
@@ -664,16 +664,16 @@ object TableEditorFrame: TTableEditorFrame
         end
         object pnlTriggerMeta: TPanel
           Left = 4
-          Height = 96
+          Height = 110
           Top = 40
           Width = 657
           Align = alTop
-          AutoSize = True
+          AutoSize = False
           BevelOuter = bvLowered
           BorderSpacing.Left = 4
           BorderSpacing.Right = 4
           BorderSpacing.Bottom = 4
-          ClientHeight = 96
+          ClientHeight = 110
           ClientWidth = 657
           TabOrder = 1
           object pnlTriggerMetaRow1: TFlowPanel
@@ -682,8 +682,8 @@ object TableEditorFrame: TTableEditorFrame
             Top = 4
             Width = 649
             Align = alTop
-            AutoSize = True
-            AutoWrap = True
+            AutoSize = False
+            AutoWrap = False
             BevelOuter = bvNone
             BorderSpacing.Around = 4
             ControlList = <            
@@ -768,8 +768,8 @@ object TableEditorFrame: TTableEditorFrame
             Top = 36
             Width = 649
             Align = alTop
-            AutoSize = True
-            AutoWrap = True
+            AutoSize = False
+            AutoWrap = False
             BevelOuter = bvNone
             BorderSpacing.Left = 4
             BorderSpacing.Right = 4
@@ -860,10 +860,11 @@ object TableEditorFrame: TTableEditorFrame
           end
           object lblTriggerHeaderPreview: TLabel
             Left = 6
-            Height = 24
+            Height = 32
             Top = 68
             Width = 645
             Align = alTop
+            AutoSize = False
             BorderSpacing.Left = 6
             BorderSpacing.Top = 2
             BorderSpacing.Right = 6

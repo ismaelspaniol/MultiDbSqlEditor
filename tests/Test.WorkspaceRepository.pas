@@ -36,6 +36,8 @@ begin
     State.WindowMaximized := True;
     State.LeftPanelWidth := 310;
     State.LeftPanelVisible := True;
+    State.FloatingWindowsMode := True;
+    State.ActiveDatabaseProfileId := 'conn-1';
     State.HasTreeState := True;
     State.SelectedTreeNode := 'cat:conn-1:2';
     State.AddExpandedTreeNode('folder:Producao');
@@ -53,6 +55,12 @@ begin
     Tab.CaretX := 8;
     Tab.CaretY := 1;
     Tab.TopLine := 1;
+    Tab.IsFloating := True;
+    Tab.WinLeft := 40;
+    Tab.WinTop := 30;
+    Tab.WinWidth := 720;
+    Tab.WinHeight := 510;
+    Tab.WinMaximized := False;
     State.AddTab(Tab);
 
     Tab := Default(TWorkspaceTabState);
@@ -98,6 +106,8 @@ begin
     Loaded := Repo.Load;
 
     AssertEquals(2, Loaded.ActiveTabIndex);
+    AssertTrue(Loaded.FloatingWindowsMode);
+    AssertEquals('conn-1', Loaded.ActiveDatabaseProfileId);
     AssertTrue(Loaded.HasTreeState);
     AssertEquals('cat:conn-1:2', Loaded.SelectedTreeNode);
     AssertEquals(3, Length(Loaded.ExpandedTreeNodes));
@@ -110,6 +120,12 @@ begin
     AssertEquals('SELECT * FROM CLIENTES', Loaded.Tabs[0].SqlText);
     AssertEquals(8, Loaded.Tabs[0].CaretX);
     AssertTrue(Loaded.Tabs[0].AutoCommit);
+    AssertTrue(Loaded.Tabs[0].IsFloating);
+    AssertEquals(40, Loaded.Tabs[0].WinLeft);
+    AssertEquals(30, Loaded.Tabs[0].WinTop);
+    AssertEquals(720, Loaded.Tabs[0].WinWidth);
+    AssertEquals(510, Loaded.Tabs[0].WinHeight);
+    AssertFalse(Loaded.Tabs[0].WinMaximized);
 
     AssertEquals(Ord(wtkTable), Ord(Loaded.Tabs[1].Kind));
     AssertEquals('CLIENTES', Loaded.Tabs[1].ObjectName);
@@ -158,12 +174,15 @@ begin
     SL.SaveToFile(TmpPath, TEncoding.UTF8);
 
     Loaded := Repo.Load;
+    AssertFalse(Loaded.FloatingWindowsMode);
+    AssertEquals('', Loaded.ActiveDatabaseProfileId);
     AssertFalse(Loaded.HasTreeState);
     AssertEquals(0, Length(Loaded.ExpandedTreeNodes));
     AssertEquals(1, Length(Loaded.Tabs));
     AssertEquals(Ord(wtkSql), Ord(Loaded.Tabs[0].Kind));
     AssertEquals('SQL 1', Loaded.Tabs[0].Title);
     AssertEquals('SELECT 1', Loaded.Tabs[0].SqlText);
+    AssertFalse(Loaded.Tabs[0].IsFloating);
   finally
     Loaded.Free;
     Repo.Free;

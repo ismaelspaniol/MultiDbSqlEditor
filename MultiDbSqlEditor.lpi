@@ -316,6 +316,14 @@
         <Filename Value="src\Presentation\Presentation.DdlPreviewDialog.pas"/>
         <IsPartOfProject Value="True"/>
       </Unit>
+      <Unit>
+        <Filename Value="src\Presentation\Presentation.InternalFloatingWindow.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
+        <Filename Value="src\Presentation\Presentation.QuickObjectSearchForm.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
     </Units>
   </ProjectOptions>
   <CompilerOptions>
