@@ -75,6 +75,7 @@ type
 implementation
 
 uses
+  Forms,
   LazUTF8,
   Application.ManageDatabaseObjectsUseCase;
 
@@ -1208,6 +1209,7 @@ var
   CaretOff, I: Integer;
   Aliases: TSqlTableAliasArray;
   SeenEntries, SeenNames: TStringList;
+  HostForm: TCustomForm;
 
   procedure AddCandidateIfNew(const AEntry: string; const AAllowOverload: Boolean);
   var
@@ -1242,6 +1244,16 @@ begin
     FAllCompletionCandidates := TStringList.Create;
   if FEditor = nil then
     Exit;
+
+  if (FCompletion <> nil) and (FCompletion.TheForm <> nil) then
+  begin
+    HostForm := GetParentForm(FEditor);
+    if (HostForm <> nil) and (FCompletion.TheForm.PopupParent <> HostForm) then
+    begin
+      FCompletion.TheForm.PopupMode := pmExplicit;
+      FCompletion.TheForm.PopupParent := HostForm;
+    end;
+  end;
 
   FIsPopulatingCompletion := True;
   try

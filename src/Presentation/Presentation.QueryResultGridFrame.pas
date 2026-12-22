@@ -7,7 +7,8 @@ interface
 uses
   Classes, SysUtils, Types, Math, Clipbrd, Forms, Controls, Graphics, Dialogs, ExtCtrls, StdCtrls,
   ComCtrls, Grids, Menus, LCLType, fpjson, jsonparser,
-  Domain.QueryResult;
+  Domain.QueryResult,
+  Presentation.UiTheme;
 
 type
   TResultGridExportedEvent = procedure(Sender: TObject; const AFileName: string) of object;
@@ -252,6 +253,7 @@ begin
   FNavigationEnabled := True;
   FEmptyMessage := 'Nenhuma consulta executada.';
   EnsureExtendedControls;
+  ApplyModernTheme(Self);
 end;
 
 procedure TQueryResultGridFrame.EnsureExtendedControls;

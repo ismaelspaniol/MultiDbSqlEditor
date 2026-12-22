@@ -82,6 +82,18 @@ type
   end;
   TTableTriggerInfoArray = array of TTableTriggerInfo;
 
+  { Opções de auto-incremento / generator / sequence / trigger na criação de tabela }
+  TNewTableAutoIncOptions = record
+    PrimaryKeyColumn: string;
+    UseAutoIncrement: Boolean;
+    CreateGenerator: Boolean;
+    GeneratorName: string;
+    GeneratorInitialValue: Int64;
+    CreateTrigger: Boolean;
+    TriggerName: string;
+    TriggerFunctionName: string;
+  end;
+
   { Estrutura completa de uma tabela (campos, índices, constraints, triggers e dependências) }
   TTableStructure = class
   public

@@ -126,6 +126,12 @@ type
       const ATableName, ATriggerName: string;
       out AMessage: string
     ): Boolean;
+    function CreateTable(
+      const AProfile: TConnectionProfile;
+      const AStructure: TTableStructure;
+      const AAutoInc: TNewTableAutoIncOptions;
+      out AMessage: string
+    ): Boolean;
     function DropTable(
       const AProfile: TConnectionProfile;
       const ATableName: string;
@@ -2526,6 +2532,49 @@ begin
       else
         AMessage := Format('Índice "%s" inativado com sucesso.', [Trim(AIndexName)]);
     end;
+  finally
+    Stmts.Free;
+  end;
+end;
+
+function TManageTableStructureUseCase.CreateTable(
+  const AProfile: TConnectionProfile;
+  const AStructure: TTableStructure;
+  const AAutoInc: TNewTableAutoIncOptions;
+  out AMessage: string
+): Boolean;
+var
+  Stmts: TStringList;
+begin
+  Result := False;
+  AMessage := '';
+  if AProfile = nil then
+  begin
+    AMessage := 'Conexão inválida.';
+    Exit;
+  end;
+  if (AStructure = nil) or (Trim(AStructure.TableName) = '') then
+  begin
+    AMessage := 'Informe o nome da tabela.';
+    Exit;
+  end;
+  if Length(AStructure.Columns) = 0 then
+  begin
+    AMessage := 'Adicione pelo menos um campo à tabela.';
+    Exit;
+  end;
+
+  Stmts := TStringList.Create;
+  try
+    BuildCreateTableStatements(AProfile.DatabaseType, AStructure, AAutoInc, Stmts);
+    if Stmts.Count = 0 then
+    begin
+      AMessage := 'Não foi possível gerar o DDL da tabela.';
+      Exit;
+    end;
+    Result := ExecuteDDLStatements(AProfile, Stmts, AMessage, 'Criar Tabela ' + Trim(AStructure.TableName));
+    if Result then
+      AMessage := Format('Tabela "%s" criada com sucesso.', [Trim(AStructure.TableName)]);
   finally
     Stmts.Free;
   end;

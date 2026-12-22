@@ -18,7 +18,8 @@ uses
   Test.ConnectionProfile,
   Test.AppLogger,
   Test.DatabaseComparer,
-  Test.WorkspaceRepository;
+  Test.WorkspaceRepository,
+  Test.QueryPerformanceStats;
 
 type
   TMultiDbTestRunner = class(TTestRunner)

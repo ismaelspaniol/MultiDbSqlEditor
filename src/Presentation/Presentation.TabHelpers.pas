@@ -10,6 +10,13 @@ uses
 const
   TAB_CLOSE_SUFFIX = {$IFDEF WINDOWS}'   ×'{$ELSE}''{$ENDIF};
 
+type
+  IEditorHostWindow = interface
+    ['{A4D9B2E1-6C38-4F92-9A1E-7C2F5D8E3B10}']
+    function GetHostTitle: string;
+    procedure SetHostTitle(const ATitle: string);
+  end;
+
 function StripEditorTabCloseSuffix(const ACaption: string): string;
 function FormatEditorTabCaption(const ATitle: string): string;
 procedure SetTabSheetTitle(const ATab: TTabSheet; const ATitle: string);

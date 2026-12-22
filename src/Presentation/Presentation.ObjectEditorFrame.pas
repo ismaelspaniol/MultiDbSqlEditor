@@ -18,7 +18,8 @@ uses
   Presentation.SqlCompletionController,
   Presentation.SqlObjectLinkController,
   Presentation.ProcedureParamsForm,
-  Presentation.ProcedureDebugForm;
+  Presentation.ProcedureDebugForm,
+  Presentation.UiTheme;
 
 type
   TObjectChangedEvent = procedure(const AProfileId: string; const AKind: TSchemaObjectKind) of object;
@@ -602,6 +603,7 @@ begin
   SynEdit1.Font.Name := 'Monospace';
   memLog.Font.Name := 'Monospace';
   {$ENDIF}
+  ApplyModernTheme(Self);
 
   if FProfile.DatabaseType = dtPostgreSQL then
     SynSQLSyn1.SQLDialect := sqlPostgres
@@ -866,6 +868,8 @@ begin
     else
       tsResult.Caption := Format('Resultado (%d)', [FLastResult.RowCount]);
     LogMessage(Format('SUCESSO: %s (%d ms)', [FLastResult.MessageText, FLastResult.ExecutionTimeMs]));
+    if FLastResult.Performance.HasData then
+      memLog.Lines.AddText(FLastResult.Performance.FormatIBExpertReport + LineEnding);
     if FLastResult.MemoryLimitReached then
       LogMessage('AVISO: ' + FLastResult.LimitMessage);
     if pgBottom.Height < 220 then
@@ -887,6 +891,8 @@ begin
     end;
     tsResult.Caption := 'Resultado';
     LogMessage(Format('SUCESSO: Procedure "%s" executada (%d ms).', [FObjectName, FLastResult.ExecutionTimeMs]));
+    if FLastResult.Performance.HasData then
+      memLog.Lines.AddText(FLastResult.Performance.FormatIBExpertReport + LineEnding);
     pgBottom.ActivePage := tsLog;
   end;
 end;

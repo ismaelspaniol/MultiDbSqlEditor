@@ -25,7 +25,8 @@ uses
   Domain.ConnectionProfile,
   Domain.Interfaces,
   Domain.DatabaseCompareTypes,
-  Application.DatabaseComparerUseCase;
+  Application.DatabaseComparerUseCase,
+  Presentation.UiTheme;
 
 type
   TOpenSqlInNewTabEvent = procedure(const AProfileId, ATitle, ASqlText: string) of object;
@@ -135,6 +136,7 @@ type
     procedure ComputeDDLDiffHighlights;
     procedure LogMessage(const AMsg: string);
     procedure ConfigureGrid;
+    procedure ApplyVisualTheme;
     procedure UpdateToolbarLayouts;
     procedure UpdateDialectForProfile(const AProfile: TConnectionProfile);
     function SelectedSourceProfile: TConnectionProfile;
@@ -219,6 +221,90 @@ begin
   grdDiffs.ColWidths[2] := 250;
   grdDiffs.ColWidths[3] := 145;
   grdDiffs.ColWidths[4] := 350;
+  grdDiffs.DefaultRowHeight := 24;
+  if grdDiffs.RowCount > 0 then
+    grdDiffs.RowHeights[0] := 26;
+end;
+
+procedure TDatabaseComparerFrame.ApplyVisualTheme;
+begin
+  ApplyModernTheme(Self);
+  ParentColor := False;
+  Color := $00F0F3F7;
+
+  if pnlConnBar <> nil then
+  begin
+    pnlConnBar.ParentColor := False;
+    pnlConnBar.Color := $00F7F9FC;
+    pnlConnBar.BorderSpacing.Left := 8;
+    pnlConnBar.BorderSpacing.Top := 8;
+    pnlConnBar.BorderSpacing.Right := 8;
+    pnlConnBar.BorderSpacing.Bottom := 2;
+  end;
+
+  if pnlOptionsBar <> nil then
+  begin
+    pnlOptionsBar.ParentColor := False;
+    pnlOptionsBar.Color := $00F4F6F9;
+    pnlOptionsBar.BorderSpacing.Left := 8;
+    pnlOptionsBar.BorderSpacing.Top := 2;
+    pnlOptionsBar.BorderSpacing.Right := 8;
+    pnlOptionsBar.BorderSpacing.Bottom := 6;
+  end;
+
+  if lblSource <> nil then
+    lblSource.Font.Color := $007A4B1E;
+  if lblTarget <> nil then
+    lblTarget.Font.Color := $001E5A8A;
+  if lblStatus <> nil then
+    lblStatus.Font.Color := $005A6577;
+
+  if grdDiffs <> nil then
+  begin
+    grdDiffs.Color := clWindow;
+    grdDiffs.FixedColor := $00EBF0F5;
+    grdDiffs.AlternateColor := $00FAFCFE;
+    grdDiffs.GridLineColor := $00E1E7EF;
+    grdDiffs.Flat := True;
+    grdDiffs.BorderSpacing.Left := 8;
+    grdDiffs.BorderSpacing.Right := 8;
+  end;
+
+  if pgDetails <> nil then
+  begin
+    pgDetails.BorderSpacing.Left := 8;
+    pgDetails.BorderSpacing.Right := 8;
+    pgDetails.BorderSpacing.Bottom := 8;
+  end;
+
+  if pnlScriptBar <> nil then
+  begin
+    pnlScriptBar.ParentColor := False;
+    pnlScriptBar.Color := $00F4F6F9;
+  end;
+
+  if lblSrcDDL <> nil then
+  begin
+    lblSrcDDL.AutoSize := False;
+    lblSrcDDL.Height := 26;
+    lblSrcDDL.Layout := tlCenter;
+    lblSrcDDL.Transparent := False;
+    lblSrcDDL.Color := $00EBF3FB;
+    lblSrcDDL.Font.Color := $001E4E79;
+  end;
+
+  if lblTgtDDL <> nil then
+  begin
+    lblTgtDDL.AutoSize := False;
+    lblTgtDDL.Height := 26;
+    lblTgtDDL.Layout := tlCenter;
+    lblTgtDDL.Transparent := False;
+    lblTgtDDL.Color := $00FDF2E9;
+    lblTgtDDL.Font.Color := $008C4A19;
+  end;
+
+  if memLog <> nil then
+    memLog.Color := $00FAFBFD;
 end;
 
 procedure TDatabaseComparerFrame.UpdateToolbarLayouts;
@@ -344,6 +430,7 @@ begin
   SynEditTargetDDL.OnSpecialLineColors := @SynEditDDLSpecialLineColors;
 
   ConfigureGrid;
+  ApplyVisualTheme;
   LoadSettings(Trim(AInitialSourceId) <> '');
   RefreshConnections(AConnections);
   SetRunningState(False, 'Selecione Origem e Destino e clique em Comparar Bases.');
@@ -1088,7 +1175,7 @@ begin
   ACombo.AutoComplete := False;
   ACombo.AutoSelect := True;
   ACombo.DropDownCount := 16;
-  ACombo.Width := 240;
+  ACombo.Width := 250;
   ACombo.TextHint := 'Pesquisar conexão...';
   ACombo.OnDropDown := @cbConnDropDown;
   ACombo.OnKeyDown := @cbConnKeyDown;
@@ -1105,6 +1192,8 @@ begin
   lbConnSuggest.Visible := False;
   lbConnSuggest.TabStop := False;
   lbConnSuggest.Font.Assign(cbSourceConn.Font);
+  lbConnSuggest.ItemHeight := 22;
+  lbConnSuggest.Color := clWindow;
   lbConnSuggest.OnMouseDown := @lbConnSuggestMouseDown;
   lbConnSuggest.OnKeyDown := @lbConnSuggestKeyDown;
   lbConnSuggest.OnExit := @lbConnSuggestExit;
@@ -1134,7 +1223,8 @@ begin
          SameText(TConnectionProfile(ACombo.Items.Objects[I]).Id, TargetId) then
       begin
         ACombo.ItemIndex := I;
-        ACombo.Text := ACombo.Items[I];
+        if ACombo.Text <> ACombo.Items[I] then
+          ACombo.Text := ACombo.Items[I];
         Break;
       end;
     end;
@@ -1239,7 +1329,7 @@ begin
   lbConnSuggest.Width := Max(ACombo.Width, 340);
   if lbConnSuggest.Left + lbConnSuggest.Width > ClientWidth - 4 then
     lbConnSuggest.Width := Max(ACombo.Width, ClientWidth - lbConnSuggest.Left - 4);
-  ItemH := 18;
+  ItemH := 22;
   MaxH := Min(12, lbConnSuggest.Items.Count) * ItemH + 6;
   lbConnSuggest.Height := MaxH;
   lbConnSuggest.ItemIndex := 0;
@@ -1265,7 +1355,8 @@ begin
          SameText(TConnectionProfile(ACombo.Items.Objects[I]).Id, AProfile.Id) then
       begin
         ACombo.ItemIndex := I;
-        ACombo.Text := ACombo.Items[I];
+        if ACombo.Text <> ACombo.Items[I] then
+          ACombo.Text := ACombo.Items[I];
         Break;
       end;
     end;
@@ -1363,11 +1454,20 @@ begin
 end;
 
 procedure TDatabaseComparerFrame.cbConnExit(Sender: TObject);
+var
+  CursorPt: TPoint;
 begin
   if Sender is TComboBox then
     TComboBox(Sender).AutoSelect := True;
-  if (lbConnSuggest <> nil) and lbConnSuggest.Focused then
-    Exit;
+  if (lbConnSuggest <> nil) and lbConnSuggest.Visible then
+  begin
+    if lbConnSuggest.Focused then
+      Exit;
+    CursorPt := lbConnSuggest.ScreenToClient(Mouse.CursorPos);
+    if (CursorPt.X >= 0) and (CursorPt.Y >= 0) and
+       (CursorPt.X < lbConnSuggest.Width) and (CursorPt.Y < lbConnSuggest.Height) then
+      Exit;
+  end;
   HideConnSuggest(True);
 end;
 
@@ -1390,7 +1490,7 @@ begin
     lbConnSuggest.ItemIndex := Idx;
     P := TConnectionProfile(lbConnSuggest.Items.Objects[Idx]);
     Combo := FActiveSuggestCombo;
-    if Combo <> nil then
+    if (Combo <> nil) and (P <> nil) then
     begin
       ApplySelectedProfileForCombo(Combo, P);
       if Combo.CanFocus then
@@ -1432,6 +1532,8 @@ end;
 
 procedure TDatabaseComparerFrame.lbConnSuggestExit(Sender: TObject);
 begin
+  if (lbConnSuggest <> nil) and (not lbConnSuggest.Visible) then
+    Exit;
   if (not cbSourceConn.Focused) and (not cbTargetConn.Focused) then
     HideConnSuggest(True);
 end;
@@ -1708,18 +1810,55 @@ procedure TDatabaseComparerFrame.grdDiffsPrepareCanvas(
 );
 var
   StatusVal: TCompareDiffStatus;
+  TS: TTextStyle;
 begin
-  if (aRow >= 1) and (FResult <> nil) and (aRow - 1 <= High(FResult.Items)) and
-     not (gdSelected in aState) then
+  if aRow = 0 then
   begin
-    StatusVal := FResult.Items[aRow - 1].Status;
-    if aCol = 3 then
+    grdDiffs.Canvas.Font.Style := [fsBold];
+    grdDiffs.Canvas.Font.Color := $003A4659;
+    if aCol = 0 then
     begin
-      grdDiffs.Canvas.Font.Style := [fsBold];
-      case StatusVal of
-        cdsMissingInTarget: grdDiffs.Canvas.Font.Color := clGreen;
-        cdsDifferent: grdDiffs.Canvas.Font.Color := clNavy;
-        cdsExtraInTarget: grdDiffs.Canvas.Font.Color := clMaroon;
+      TS := grdDiffs.Canvas.TextStyle;
+      TS.Alignment := taCenter;
+      grdDiffs.Canvas.TextStyle := TS;
+    end;
+    Exit;
+  end;
+
+  if (aRow >= 1) and (FResult <> nil) and (aRow - 1 <= High(FResult.Items)) then
+  begin
+    if aCol = 0 then
+    begin
+      TS := grdDiffs.Canvas.TextStyle;
+      TS.Alignment := taCenter;
+      grdDiffs.Canvas.TextStyle := TS;
+      if FResult.Items[aRow - 1].Selected then
+        grdDiffs.Canvas.Font.Style := [fsBold];
+    end;
+
+    if not (gdSelected in aState) then
+    begin
+      StatusVal := FResult.Items[aRow - 1].Status;
+      if aCol = 3 then
+      begin
+        grdDiffs.Canvas.Font.Style := [fsBold];
+        case StatusVal of
+          cdsMissingInTarget:
+            begin
+              grdDiffs.Canvas.Brush.Color := $00EAF7ED;
+              grdDiffs.Canvas.Font.Color := $001B6E2D;
+            end;
+          cdsDifferent:
+            begin
+              grdDiffs.Canvas.Brush.Color := $00FFF5E6;
+              grdDiffs.Canvas.Font.Color := $009A5200;
+            end;
+          cdsExtraInTarget:
+            begin
+              grdDiffs.Canvas.Brush.Color := $00FCEAEA;
+              grdDiffs.Canvas.Font.Color := $00A61B1B;
+            end;
+        end;
       end;
     end;
   end;

@@ -11,7 +11,8 @@ uses
   Domain.ConnectionProfile,
   Domain.MonitoringTypes,
   Domain.Interfaces,
-  Application.DatabaseMonitoringUseCase;
+  Application.DatabaseMonitoringUseCase,
+  Presentation.UiTheme;
 
 type
   { Frame de monitoramento em tempo real de conexões, transações e consultas (estilo IBExpert) }
@@ -222,6 +223,7 @@ begin
   {$ENDIF}
 
   SetupGridHeaders;
+  ApplyModernTheme(Self);
   RefreshConnections(AConnections);
   UpdateToolbarLayout;
   ApplyTimerSettings;

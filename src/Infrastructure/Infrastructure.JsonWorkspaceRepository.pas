@@ -49,6 +49,7 @@ type
     WindowMaximized: Boolean;
     LeftPanelWidth: Integer;
     LeftPanelVisible: Boolean;
+    FloatingWindowsMode: Boolean;
     HasTreeState: Boolean;
     SelectedTreeNode: string;
     ExpandedTreeNodes: array of string;
@@ -183,6 +184,7 @@ begin
         Result.WindowMaximized := Root.Get('windowMaximized', False);
         Result.LeftPanelWidth := Root.Get('leftPanelWidth', 0);
         Result.LeftPanelVisible := Root.Get('leftPanelVisible', True);
+        Result.FloatingWindowsMode := Root.Get('floatingWindowsMode', False);
         Result.HasTreeState := Root.Get('hasTreeState', False);
         Result.SelectedTreeNode := Root.Get('selectedTreeNode', '');
 
@@ -257,6 +259,7 @@ begin
     Root.Add('windowMaximized', AState.WindowMaximized);
     Root.Add('leftPanelWidth', AState.LeftPanelWidth);
     Root.Add('leftPanelVisible', AState.LeftPanelVisible);
+    Root.Add('floatingWindowsMode', AState.FloatingWindowsMode);
     Root.Add('hasTreeState', AState.HasTreeState);
     Root.Add('selectedTreeNode', AState.SelectedTreeNode);
 

@@ -34,7 +34,8 @@ uses
   Application.ManageTableStructureUseCase,
   Application.GridDmlHelper,
   Presentation.QueryResultGridFrame,
-  Presentation.SqlCompletionController;
+  Presentation.SqlCompletionController,
+  Presentation.UiTheme;
 
 type
   TOnTableOpenDependency = procedure(
@@ -758,6 +759,7 @@ begin
   FUseCase := AUseCase;
   if FDataDmlHelper <> nil then
     FDataDmlHelper.Reset(FTableName);
+  ApplyModernTheme(Self);
 
   if (FProfile <> nil) and (FProfile.DatabaseType = dtPostgreSQL) then
   begin

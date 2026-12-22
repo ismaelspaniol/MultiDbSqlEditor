@@ -22,7 +22,8 @@ uses
   Presentation.SqlCompletionController,
   Presentation.SqlObjectLinkController,
   Presentation.SqlQueryTools,
-  Presentation.ConnectionComboSearch;
+  Presentation.ConnectionComboSearch,
+  Presentation.UiTheme;
 
 type
   TExecutionStateChangedEvent = procedure(
@@ -142,6 +143,7 @@ type
     procedure HandleConnProfileSelected(Sender: TObject; const AProfile: TConnectionProfile);
     procedure ApplySelectedProfile(const AProfile: TConnectionProfile);
     procedure LogMessage(const AMsg: string);
+    procedure LogPerformanceReport(const APerf: TQueryPerformanceStats);
     procedure UpdateTransactionUI;
     procedure UpdateGridFromResult;
     procedure UpdatePerformanceUI;
@@ -301,6 +303,7 @@ begin
   FAutoCancelLowRamMessage := '';
   if FDmlHelper = nil then
     FDmlHelper := TGridDmlHelper.Create;
+  ApplyModernTheme(Self);
 
   {$IFDEF UNIX}
   SynEdit1.Font.Name := 'Monospace';
@@ -648,6 +651,17 @@ end;
 procedure TSqlEditorFrame.LogMessage(const AMsg: string);
 begin
   memMessages.Lines.Add(Format('[%s] %s', [FormatDateTime('hh:nn:ss', Now), AMsg]));
+end;
+
+procedure TSqlEditorFrame.LogPerformanceReport(const APerf: TQueryPerformanceStats);
+var
+  Report: string;
+begin
+  if (APerf = nil) or (not APerf.HasData) then
+    Exit;
+  Report := APerf.FormatIBExpertReport;
+  if Report <> '' then
+    memMessages.Lines.AddText(Report + LineEnding);
 end;
 
 procedure TSqlEditorFrame.UpdateTransactionUI;
@@ -1347,12 +1361,21 @@ const
   RunningSuffix = ' (Executando...)';
 var
   Cap: string;
+  HostWin: IEditorHostWindow;
 begin
   if Trim(FBaseTabCaption) <> '' then
     Result := FBaseTabCaption
   else if Parent is TTabSheet then
   begin
     Cap := StripEditorTabCloseSuffix(TTabSheet(Parent).Caption);
+    if Copy(Cap, Length(Cap) - Length(RunningSuffix) + 1, Length(RunningSuffix)) = RunningSuffix then
+      Result := Copy(Cap, 1, Length(Cap) - Length(RunningSuffix))
+    else
+      Result := Cap;
+  end
+  else if Supports(Parent, IEditorHostWindow, HostWin) then
+  begin
+    Cap := HostWin.GetHostTitle;
     if Copy(Cap, Length(Cap) - Length(RunningSuffix) + 1, Length(RunningSuffix)) = RunningSuffix then
       Result := Copy(Cap, 1, Length(Cap) - Length(RunningSuffix))
     else
@@ -1380,6 +1403,7 @@ end;
 procedure TSqlEditorFrame.BeginBackgroundExecution(const AMode: TAsyncQueryMode);
 var
   ElapsedStr, StatusText: string;
+  HostWin: IEditorHostWindow;
 begin
   FBaseTabCaption := BaseTabCaption;
   FIsExecuting := True;
@@ -1396,6 +1420,13 @@ begin
       SetTabSheetTitle(TTabSheet(Parent), FBaseTabCaption + ' (Executando...)')
     else
       SetTabSheetTitle(TTabSheet(Parent), 'Executando...');
+  end
+  else if Supports(Parent, IEditorHostWindow, HostWin) then
+  begin
+    if FBaseTabCaption <> '' then
+      HostWin.SetHostTitle(FBaseTabCaption + ' (Executando...)')
+    else
+      HostWin.SetHostTitle('Executando...');
   end;
 
   btnExecute.Enabled := False;
@@ -1452,6 +1483,8 @@ begin
 end;
 
 procedure TSqlEditorFrame.EndBackgroundExecution;
+var
+  HostWin: IEditorHostWindow;
 begin
   if tmrExecElapsed <> nil then
     tmrExecElapsed.Enabled := False;
@@ -1459,7 +1492,9 @@ begin
   FActiveWorker := nil;
 
   if (Parent is TTabSheet) and (FBaseTabCaption <> '') then
-    SetTabSheetTitle(TTabSheet(Parent), FBaseTabCaption);
+    SetTabSheetTitle(TTabSheet(Parent), FBaseTabCaption)
+  else if Supports(Parent, IEditorHostWindow, HostWin) and (FBaseTabCaption <> '') then
+    HostWin.SetHostTitle(FBaseTabCaption);
   FBaseTabCaption := '';
 
   btnExecute.Enabled := True;
@@ -1541,6 +1576,7 @@ begin
     begin
       StatusMsg := Format('%s (%d ms)', [FLastResult.MessageText, FLastResult.ExecutionTimeMs]);
       LogMessage(StatusMsg);
+      LogPerformanceReport(FLastResult.Performance);
       if FLastResult.MemoryLimitReached then
         LogMessage('AVISO: ' + FLastResult.LimitMessage);
       if FLastResult.HasResultSet then

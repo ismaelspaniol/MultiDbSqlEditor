@@ -6,7 +6,8 @@ interface
 
 uses
   Classes, SysUtils, Types, Math, Generics.Collections, Forms, Controls, Graphics, Dialogs,
-  ComCtrls, ExtCtrls, StdCtrls, Menus, LCLType, LMessages, SynEdit,
+  ComCtrls, ExtCtrls, StdCtrls, Buttons, Menus, LCLType, LMessages, SynEdit,
+  Presentation.TabHelpers,
   Domain.DatabaseTypes,
   Domain.ConnectionProfile,
   Domain.QueryResult,
@@ -50,7 +51,9 @@ uses
   Presentation.ExplorerTreeIcons,
   Presentation.DdlPreviewDialog,
   Presentation.DatabaseToolsForm,
-  Presentation.DataImportForm;
+  Presentation.DataImportForm,
+  Presentation.NewTableForm,
+  Presentation.UiTheme;
 
 type
   TExplorerNodeKind = (enkGroup, enkFolder, enkConnection, enkDatabase, enkCategory, enkObject);
@@ -73,6 +76,70 @@ type
     ActiveCount: Integer;
     BusyCount: Integer;
     InTransactionCount: Integer;
+  end;
+
+  TWinResizeEdge = (
+    wreNone, wreLeft, wreRight, wreTop, wreBottom,
+    wreTopLeft, wreTopRight, wreBottomLeft, wreBottomRight
+  );
+
+  TInternalFloatingWindow = class(TPanel, IEditorHostWindow)
+  private
+    FContentFrame: TFrame;
+    FOriginalTitle: string;
+    FIsActive: Boolean;
+    FIsMaximized: Boolean;
+    FIsMinimized: Boolean;
+    FRestoreBounds: TRect;
+    FDraggingMove: Boolean;
+    FDragStartMouse: TPoint;
+    FDragStartBounds: TRect;
+    FResizeEdge: TWinResizeEdge;
+    FOnActivateRequest: TNotifyEvent;
+    FOnReattachRequest: TNotifyEvent;
+    FOnCloseRequest: TNotifyEvent;
+    pnlTitleBar: TPanel;
+    lblTitle: TLabel;
+    btnMinimize: TSpeedButton;
+    btnMaximize: TSpeedButton;
+    btnDockBack: TSpeedButton;
+    btnCloseWin: TSpeedButton;
+    function HitTestResizeEdge(const X, Y: Integer): TWinResizeEdge;
+    procedure TitleBarMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+    procedure TitleBarMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
+    procedure TitleBarMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+    procedure TitleBarDblClick(Sender: TObject);
+    procedure btnMinimizeClick(Sender: TObject);
+    procedure btnMaximizeClick(Sender: TObject);
+    procedure btnDockBackClick(Sender: TObject);
+    procedure btnCloseWinClick(Sender: TObject);
+  protected
+    procedure CreateWnd; override;
+    procedure Paint; override;
+    procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
+    procedure MouseMove(Shift: TShiftState; X, Y: Integer); override;
+    procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
+  public
+    constructor CreateInternal(
+      AOwner: TComponent;
+      AParentHost: TWinControl;
+      const ATitle: string;
+      const AFrame: TFrame;
+      const ACascadeIndex: Integer
+    );
+    procedure BringWindowToTop;
+    procedure SetActiveVisual(const AActive: Boolean);
+    procedure ToggleMaximize;
+    procedure ToggleMinimize;
+    procedure RestoreFromMinimized;
+    function GetHostTitle: string;
+    procedure SetHostTitle(const ATitle: string);
+    property ContentFrame: TFrame read FContentFrame write FContentFrame;
+    property OriginalTitle: string read FOriginalTitle write FOriginalTitle;
+    property IsMinimized: Boolean read FIsMinimized;
+    property OnActivateRequest: TNotifyEvent read FOnActivateRequest write FOnActivateRequest;
+    property OnReattachRequest: TNotifyEvent read FOnReattachRequest write FOnReattachRequest;
+    property OnCloseRequest: TNotifyEvent read FOnCloseRequest write FOnCloseRequest;
   end;
 
   { TMainForm }
@@ -175,6 +242,9 @@ type
     procedure tvConnectionsDragDrop(Sender, Source: TObject; X, Y: Integer);
     procedure tvConnectionsKeyDown(Sender: TObject; var Key: Word;
       Shift: TShiftState);
+    procedure tvConnectionsKeyPress(Sender: TObject; var Key: Char);
+    procedure edtTreeFilterKeyDown(Sender: TObject; var Key: Word;
+      Shift: TShiftState);
     procedure pmConnectionsPopup(Sender: TObject);
     procedure miOpenSqlTabClick(Sender: TObject);
     procedure miScriptExecClick(Sender: TObject);
@@ -249,6 +319,13 @@ type
     FQueryHistory: IQueryHistoryService;
     FNodeDataList: TExplorerNodeDataList;
     FExplorerImages: TImageList;
+    FExplorerStateImages: TImageList;
+    FActiveDatabaseProfileId: string;
+    FFloatingWindowsMode: Boolean;
+    FRestoringWorkspace: Boolean;
+    FFloatingForms: TList;
+    pnlWorkspaceHost: TPanel;
+    FActiveFloatingWindow: TInternalFloatingWindow;
     FTabCounter: Integer;
     FNextSortAsc: Boolean;
     FLastLeftPanelWidth: Integer;
@@ -267,6 +344,7 @@ type
     miToolAutoCheckUpdates: TMenuItem;
     miToolViewLog: TMenuItem;
     miToolConfirmDdl: TMenuItem;
+    miToolFloatingWindows: TMenuItem;
     pnlBrandHeader: TPanel;
     btnNewFolder: TButton;
     miNewFolder: TMenuItem;
@@ -275,6 +353,21 @@ type
     miDeleteFolder: TMenuItem;
     miMoveToFolder: TMenuItem;
     miMenuNewFolder: TMenuItem;
+    miToggleActiveDb: TMenuItem;
+    btnCloseAllTabs: TButton;
+    miMenuCloseAllTabs: TMenuItem;
+    pmEditorTabs: TPopupMenu;
+    miTabDetach: TMenuItem;
+    miTabCloseOne: TMenuItem;
+    miTabCloseOthers: TMenuItem;
+    miTabCloseAll: TMenuItem;
+    FPopupTab: TTabSheet;
+    procedure miToggleActiveDbClick(Sender: TObject);
+    procedure btnCloseAllTabsClick(Sender: TObject);
+    procedure miTabDetachClick(Sender: TObject);
+    procedure miTabCloseOneClick(Sender: TObject);
+    procedure miTabCloseOthersClick(Sender: TObject);
+    procedure miToolFloatingWindowsClick(Sender: TObject);
     procedure miToolMetadataSearchClick(Sender: TObject);
     procedure miToolIndexManagerClick(Sender: TObject);
     procedure miToolImportDataClick(Sender: TObject);
@@ -285,6 +378,12 @@ type
     procedure miDeleteFolderClick(Sender: TObject);
     procedure miMoveToFolderClick(Sender: TObject);
     procedure ApplyVisualTheme;
+    function IsNodeDatabaseSelectable(const AData: TExplorerNodeData): Boolean;
+    function IsProfileActive(const AProfile: TConnectionProfile): Boolean;
+    function ActiveDatabaseProfile: TConnectionProfile;
+    procedure UpdateActiveDatabaseVisuals;
+    procedure EnsureActiveDatabaseLoaded(const AProfileId: string);
+    procedure ToggleActiveDatabase(const AProfile: TConnectionProfile);
     procedure HandleOpenSqlFromHistory(const AProfileId, ASqlText: string);
     procedure InitializeDependencies;
     procedure RefreshConnectionsTree(
@@ -315,7 +414,22 @@ type
     procedure HandleOpenTableSqlScript(const AProfile: TConnectionProfile; const ATitle, ASqlText: string);
     function OpenNewEditorTab(const AInitialProfileId: string = ''; const ACaption: string = ''; const AOverrideProfile: TConnectionProfile = nil): TSqlEditorFrame;
     function FindEditorTabIndex(const ATab: TTabSheet): Integer;
+    function CanCloseEditorFrame(const AFrame: TControl; const AHostTab: TTabSheet): Boolean;
+    function TryDetachAndFreeTab(const ATab: TTabSheet): Boolean;
     procedure CloseEditorTab(const ATab: TTabSheet);
+    procedure CloseOtherEditorTabs(const AKeepTab: TTabSheet);
+    procedure CloseAllEditorTabs;
+    procedure DetachTabToFloatingWindow(const ATab: TTabSheet);
+    procedure UpdateWorkspaceHostVisibility;
+    procedure ActivateFloatingWindow(const AWin: TInternalFloatingWindow);
+    procedure HandleMainFormActivate(Sender: TObject);
+    procedure HandleScreenActiveControlChanged(Sender: TObject; LastControl: TControl);
+    procedure HandleFloatingActivate(Sender: TObject);
+    procedure HandleFloatingReattach(Sender: TObject);
+    procedure HandleDeferredReattach(Data: PtrInt);
+    procedure HandleFloatingCloseRequest(Sender: TObject);
+    procedure HandleDeferredFreeFloating(Data: PtrInt);
+    procedure RefreshFrameConnections(const AControl: TControl);
     procedure HandleDeferredCloseTab(Data: PtrInt);
     function FindSqlEditorFrame(const ATab: TTabSheet): TSqlEditorFrame;
     function FindComparerFrame(const ATab: TTabSheet): TDatabaseComparerFrame;
@@ -372,8 +486,10 @@ var
 
 implementation
 
+{$IFDEF WINDOWS}
 uses
-  Presentation.TabHelpers;
+  LCLIntf;
+{$ENDIF}
 
 {$R *.lfm}
 
@@ -445,6 +561,12 @@ begin
     miToolConfirmDdl.OnClick := @miToolConfirmDdlClick;
     miMenuScriptExec.Parent.Add(miToolConfirmDdl);
 
+    miToolFloatingWindows := TMenuItem.Create(Self);
+    miToolFloatingWindows.Caption := 'Abrir Abas em Janelas Flutuantes (estilo IBExpert)';
+    miToolFloatingWindows.Checked := FFloatingWindowsMode;
+    miToolFloatingWindows.OnClick := @miToolFloatingWindowsClick;
+    miMenuScriptExec.Parent.Add(miToolFloatingWindows);
+
     miToolCheckUpdates := TMenuItem.Create(Self);
     miToolCheckUpdates.Caption := 'Verificar Atualizações...';
     miToolCheckUpdates.OnClick := @miToolCheckUpdatesClick;
@@ -461,6 +583,11 @@ begin
     miToolViewLog.OnClick := @miToolViewLogClick;
     miMenuScriptExec.Parent.Add(miToolViewLog);
   end;
+
+  miToggleActiveDb := TMenuItem.Create(pmConnections);
+  miToggleActiveDb.Caption := 'Selecionar Banco Ativo (Padrão)';
+  miToggleActiveDb.OnClick := @miToggleActiveDbClick;
+  pmConnections.Items.Insert(0, miToggleActiveDb);
 
   miConnMetadataSearch := TMenuItem.Create(pmConnections);
   miConnMetadataSearch.Caption := 'Buscar nos Metadados (Ctrl+Shift+F)...';
@@ -524,7 +651,67 @@ begin
   miMoveToFolder.OnClick := @miMoveToFolderClick;
   pmConnections.Items.Insert(pmConnections.Items.IndexOf(miEditConn) + 1, miMoveToFolder);
 
+  if pnlEditorBar <> nil then
+  begin
+    btnCloseAllTabs := TButton.Create(Self);
+    btnCloseAllTabs.Parent := pnlEditorBar;
+    btnCloseAllTabs.Caption := 'Fechar Abas';
+    btnCloseAllTabs.Hint := 'Fechar todas as abas abertas';
+    btnCloseAllTabs.ParentShowHint := False;
+    btnCloseAllTabs.ShowHint := True;
+    btnCloseAllTabs.AutoSize := True;
+    btnCloseAllTabs.Constraints.MinHeight := 28;
+    btnCloseAllTabs.OnClick := @btnCloseAllTabsClick;
+  end;
+
+  if (miMenuCloseTab <> nil) and (miMenuCloseTab.Parent <> nil) then
+  begin
+    miMenuCloseAllTabs := TMenuItem.Create(Self);
+    miMenuCloseAllTabs.Caption := 'Fechar Todas as Abas';
+    miMenuCloseAllTabs.OnClick := @btnCloseAllTabsClick;
+    miMenuCloseTab.Parent.Insert(miMenuCloseTab.Parent.IndexOf(miMenuCloseTab) + 1, miMenuCloseAllTabs);
+  end;
+
+  pmEditorTabs := TPopupMenu.Create(Self);
+  miTabDetach := TMenuItem.Create(pmEditorTabs);
+  miTabDetach.Caption := 'Destacar em Janela Flutuante';
+  miTabDetach.OnClick := @miTabDetachClick;
+  pmEditorTabs.Items.Add(miTabDetach);
+
+  miTabCloseOne := TMenuItem.Create(pmEditorTabs);
+  miTabCloseOne.Caption := 'Fechar Aba';
+  miTabCloseOne.OnClick := @miTabCloseOneClick;
+  pmEditorTabs.Items.Add(miTabCloseOne);
+
+  miTabCloseOthers := TMenuItem.Create(pmEditorTabs);
+  miTabCloseOthers.Caption := 'Fechar Outras Abas';
+  miTabCloseOthers.OnClick := @miTabCloseOthersClick;
+  pmEditorTabs.Items.Add(miTabCloseOthers);
+
+  miTabCloseAll := TMenuItem.Create(pmEditorTabs);
+  miTabCloseAll.Caption := 'Fechar Todas as Abas';
+  miTabCloseAll.OnClick := @btnCloseAllTabsClick;
+  pmEditorTabs.Items.Add(miTabCloseAll);
+
+  if pnlMain <> nil then
+  begin
+    pnlWorkspaceHost := TPanel.Create(Self);
+    pnlWorkspaceHost.Parent := pnlMain;
+    pnlWorkspaceHost.Align := alClient;
+    pnlWorkspaceHost.BevelOuter := bvNone;
+    pnlWorkspaceHost.Color := $00DDE3EC;
+    if pgEditors <> nil then
+    begin
+      pgEditors.Parent := pnlWorkspaceHost;
+      pgEditors.Align := alClient;
+    end;
+  end;
+
   OnShortCut := @FormShortCut;
+  OnActivate := @HandleMainFormActivate;
+  Screen.AddHandlerActiveControlChanged(@HandleScreenActiveControlChanged);
+  tvConnections.OnKeyPress := @tvConnectionsKeyPress;
+  edtTreeFilter.OnKeyDown := @edtTreeFilterKeyDown;
   InstallGlobalSqlEditorSearchHook;
   InstallGlobalSqlSelectionHighlightHook;
   ApplyVisualTheme;
@@ -546,9 +733,13 @@ begin
   end
   else if (Msg.CharCode = Ord('F')) and (KeyDataToShiftState(Msg.KeyData) = [ssCtrl]) then
   begin
-    if (not (ActiveControl is TSynEdit)) and (pgEditors.ActivePage <> nil) then
+    if not (ActiveControl is TSynEdit) then
     begin
-      TableFrame := FindTableEditorFrame(pgEditors.ActivePage);
+      TableFrame := nil;
+      if (FActiveFloatingWindow <> nil) and (FActiveFloatingWindow.ContentFrame is TTableEditorFrame) then
+        TableFrame := TTableEditorFrame(FActiveFloatingWindow.ContentFrame)
+      else if pgEditors.ActivePage <> nil then
+        TableFrame := FindTableEditorFrame(pgEditors.ActivePage);
       if (TableFrame <> nil) and (TableFrame.pgTable.ActivePage = TableFrame.tsFields) then
       begin
         TableFrame.FocusFieldSearch;
@@ -628,6 +819,19 @@ begin
       ScriptFrame.DetachAndCancel;
   end;
 
+  if FFloatingForms <> nil then
+  begin
+    for I := 0 to FFloatingForms.Count - 1 do
+    begin
+      if TInternalFloatingWindow(FFloatingForms[I]).ContentFrame is TSqlEditorFrame then
+        TSqlEditorFrame(TInternalFloatingWindow(FFloatingForms[I]).ContentFrame).RequestCancel
+      else if TInternalFloatingWindow(FFloatingForms[I]).ContentFrame is TDatabaseComparerFrame then
+        TDatabaseComparerFrame(TInternalFloatingWindow(FFloatingForms[I]).ContentFrame).DetachAndCancel
+      else if TInternalFloatingWindow(FFloatingForms[I]).ContentFrame is TScriptExecutorFrame then
+        TScriptExecutorFrame(TInternalFloatingWindow(FFloatingForms[I]).ContentFrame).DetachAndCancel;
+    end;
+  end;
+
   Deadline := GetTickCount64 + 2500;
   while ((CountExecutingTabs > 0) or (CountBusyComparerTabs > 0) or (CountBusyScriptTabs > 0)) and
         (GetTickCount64 < Deadline) do
@@ -638,16 +842,30 @@ begin
 end;
 
 procedure TMainForm.FormDestroy(Sender: TObject);
+var
+  I: Integer;
 begin
   if FUpdateWorker <> nil then
   begin
     FUpdateWorker.Detach;
     FUpdateWorker := nil;
   end;
+  Screen.RemoveHandlerActiveControlChanged(@HandleScreenActiveControlChanged);
   UninstallGlobalSqlEditorSearchHook;
   UninstallGlobalSqlSelectionHighlightHook;
   Forms.Application.RemoveAsyncCalls(Self);
   SaveWorkspace;
+  if FFloatingForms <> nil then
+  begin
+    for I := FFloatingForms.Count - 1 downto 0 do
+    begin
+      TInternalFloatingWindow(FFloatingForms[I]).OnActivateRequest := nil;
+      TInternalFloatingWindow(FFloatingForms[I]).OnReattachRequest := nil;
+      TInternalFloatingWindow(FFloatingForms[I]).OnCloseRequest := nil;
+      TInternalFloatingWindow(FFloatingForms[I]).Free;
+    end;
+    FreeAndNil(FFloatingForms);
+  end;
   FreeAndNil(FNodeDataList);
   FreeAndNil(FDatabaseProfiles);
   FreeAndNil(FWorkspaceRepo);
@@ -831,6 +1049,7 @@ begin
     FolderList.Free;
   end;
 
+  UpdateActiveDatabaseVisuals;
   ApplyTreeFilter;
   if (SelectNode <> nil) and SelectNode.Visible then
   begin
@@ -844,6 +1063,7 @@ end;
 procedure TMainForm.ApplyTreeFilter;
 var
   FilterText: string;
+  HasActiveFilterDb: Boolean;
 
   function FilterNode(const ANode: TTreeNode; const AParentMatched: Boolean): Boolean;
   var
@@ -876,16 +1096,28 @@ var
       Exit;
     end;
 
+    if HasActiveFilterDb and IsNodeDatabaseSelectable(Data) and
+       (not SameText(Data.Profile.Id, FActiveDatabaseProfileId)) then
+    begin
+      ANode.Visible := False;
+      Result := False;
+      Exit;
+    end;
+
     SelfMatches := False;
     case Data.Kind of
       enkGroup:
         SelfMatches := False;
       enkFolder:
-        SelfMatches := Pos(FilterText, LowerCase(Data.FolderName)) > 0;
+        SelfMatches := (not HasActiveFilterDb) and (Pos(FilterText, LowerCase(Data.FolderName)) > 0);
       enkConnection:
-        SelfMatches := AParentMatched or (Pos(FilterText, LowerCase(Data.Profile.Name)) > 0);
+        if HasActiveFilterDb and (not IsNodeDatabaseSelectable(Data)) then
+          SelfMatches := False
+        else
+          SelfMatches := AParentMatched or (Pos(FilterText, LowerCase(Data.Profile.Name)) > 0);
       enkDatabase:
-        SelfMatches := AParentMatched or (Pos(FilterText, LowerCase(Data.Profile.Database)) > 0);
+        SelfMatches := AParentMatched or (Pos(FilterText, LowerCase(Data.Profile.Database)) > 0) or
+                       (Pos(FilterText, LowerCase(Data.Profile.Name)) > 0);
       enkCategory:
         SelfMatches := AParentMatched or (Pos(FilterText, LowerCase(SchemaObjectKindToStr(Data.Category))) > 0);
       enkObject:
@@ -930,6 +1162,7 @@ var
   Root: TTreeNode;
 begin
   FilterText := LowerCase(Trim(edtTreeFilter.Text));
+  HasActiveFilterDb := FActiveDatabaseProfileId <> '';
   tvConnections.Items.BeginUpdate;
   try
     Root := tvConnections.Items.GetFirstNode;
@@ -955,6 +1188,18 @@ begin
   edtTreeFilter.SetFocus;
 end;
 
+procedure TMainForm.RefreshFrameConnections(const AControl: TControl);
+begin
+  if AControl is TSqlEditorFrame then
+    TSqlEditorFrame(AControl).RefreshConnections(FConnections)
+  else if AControl is TDatabaseMonitorFrame then
+    TDatabaseMonitorFrame(AControl).RefreshConnections(FConnections)
+  else if AControl is TDatabaseComparerFrame then
+    TDatabaseComparerFrame(AControl).RefreshConnections(FConnections)
+  else if AControl is TScriptExecutorFrame then
+    TScriptExecutorFrame(AControl).RefreshConnections(FConnections);
+end;
+
 procedure TMainForm.RefreshOpenTabsConnections;
 var
   I, J: Integer;
@@ -964,16 +1209,12 @@ begin
   begin
     Tab := pgEditors.Pages[I];
     for J := 0 to Tab.ControlCount - 1 do
-    begin
-      if Tab.Controls[J] is TSqlEditorFrame then
-        TSqlEditorFrame(Tab.Controls[J]).RefreshConnections(FConnections)
-      else if Tab.Controls[J] is TDatabaseMonitorFrame then
-        TDatabaseMonitorFrame(Tab.Controls[J]).RefreshConnections(FConnections)
-      else if Tab.Controls[J] is TDatabaseComparerFrame then
-        TDatabaseComparerFrame(Tab.Controls[J]).RefreshConnections(FConnections)
-      else if Tab.Controls[J] is TScriptExecutorFrame then
-        TScriptExecutorFrame(Tab.Controls[J]).RefreshConnections(FConnections);
-    end;
+      RefreshFrameConnections(Tab.Controls[J]);
+  end;
+  if FFloatingForms <> nil then
+  begin
+    for I := 0 to FFloatingForms.Count - 1 do
+      RefreshFrameConnections(TInternalFloatingWindow(FFloatingForms[I]).ContentFrame);
   end;
 end;
 
@@ -1102,14 +1343,30 @@ var
   TableFrame: TTableEditorFrame;
 begin
   ReloadCategoryForProfile(AProfileId, AKind);
-  if (AKind = sokTriggers) and (pgEditors <> nil) then
+  if AKind = sokTriggers then
   begin
-    for I := 0 to pgEditors.PageCount - 1 do
+    if pgEditors <> nil then
     begin
-      TableFrame := FindTableEditorFrame(pgEditors.Pages[I]);
-      if (TableFrame <> nil) and SameText(TableFrame.ProfileId, AProfileId) and
-         (not TableFrame.HasUnsavedTriggerChanges) then
-        TableFrame.RefreshAll;
+      for I := 0 to pgEditors.PageCount - 1 do
+      begin
+        TableFrame := FindTableEditorFrame(pgEditors.Pages[I]);
+        if (TableFrame <> nil) and SameText(TableFrame.ProfileId, AProfileId) and
+           (not TableFrame.HasUnsavedTriggerChanges) then
+          TableFrame.RefreshAll;
+      end;
+    end;
+    if FFloatingForms <> nil then
+    begin
+      for I := 0 to FFloatingForms.Count - 1 do
+      begin
+        if TInternalFloatingWindow(FFloatingForms[I]).ContentFrame is TTableEditorFrame then
+        begin
+          TableFrame := TTableEditorFrame(TInternalFloatingWindow(FFloatingForms[I]).ContentFrame);
+          if SameText(TableFrame.ProfileId, AProfileId) and
+             (not TableFrame.HasUnsavedTriggerChanges) then
+            TableFrame.RefreshAll;
+        end;
+      end;
     end;
   end;
   HandleTableStructureChanged(AProfileId);
@@ -1188,6 +1445,9 @@ begin
     Result.SelectOrAddProfile(AOverrideProfile);
 
   pgEditors.ActivePage := Tab;
+  UpdateWorkspaceHostVisibility;
+  if FFloatingWindowsMode and (not FRestoringWorkspace) then
+    DetachTabToFloatingWindow(Tab);
 end;
 
 function TMainForm.FindSqlEditorFrame(const ATab: TTabSheet): TSqlEditorFrame;
@@ -1276,12 +1536,57 @@ end;
 
 function TMainForm.GetProfileSessionSummary(const AProfileId: string): TProfileSessionSummary;
 var
-  I: Integer;
+  I, J: Integer;
   Tab: TTabSheet;
-  SqlFrame: TSqlEditorFrame;
-  ScriptFrame: TScriptExecutorFrame;
-  MonFrame: TDatabaseMonitorFrame;
-  CompFrame: TDatabaseComparerFrame;
+
+  procedure CheckControlSession(const AControl: TControl);
+  var
+    SqlFrame: TSqlEditorFrame;
+    ScriptFrame: TScriptExecutorFrame;
+    MonFrame: TDatabaseMonitorFrame;
+    CompFrame: TDatabaseComparerFrame;
+  begin
+    if AControl is TSqlEditorFrame then
+    begin
+      SqlFrame := TSqlEditorFrame(AControl);
+      if SameText(SqlFrame.ActiveProfileId, AProfileId) and SqlFrame.IsConnected then
+      begin
+        Inc(Result.ActiveCount);
+        if SqlFrame.IsExecuting then
+          Inc(Result.BusyCount)
+        else if SqlFrame.HasActiveTransaction then
+          Inc(Result.InTransactionCount);
+      end;
+    end
+    else if AControl is TScriptExecutorFrame then
+    begin
+      ScriptFrame := TScriptExecutorFrame(AControl);
+      if SameText(ScriptFrame.ActiveProfileId, AProfileId) and ScriptFrame.IsConnected then
+      begin
+        Inc(Result.ActiveCount);
+        if ScriptFrame.IsBusy then
+          Inc(Result.BusyCount)
+        else if ScriptFrame.HasActiveTransaction then
+          Inc(Result.InTransactionCount);
+      end;
+    end
+    else if AControl is TDatabaseMonitorFrame then
+    begin
+      MonFrame := TDatabaseMonitorFrame(AControl);
+      if SameText(MonFrame.ActiveProfileId, AProfileId) and MonFrame.IsConnected then
+        Inc(Result.ActiveCount);
+    end
+    else if AControl is TDatabaseComparerFrame then
+    begin
+      CompFrame := TDatabaseComparerFrame(AControl);
+      if CompFrame.IsBusy and CompFrame.UsesProfile(AProfileId) then
+      begin
+        Inc(Result.ActiveCount);
+        Inc(Result.BusyCount);
+      end;
+    end;
+  end;
+
 begin
   Result := Default(TProfileSessionSummary);
   if (pgEditors = nil) or (Trim(AProfileId) = '') then
@@ -1290,48 +1595,67 @@ begin
   for I := 0 to pgEditors.PageCount - 1 do
   begin
     Tab := pgEditors.Pages[I];
+    for J := 0 to Tab.ControlCount - 1 do
+      CheckControlSession(Tab.Controls[J]);
+  end;
 
-    SqlFrame := FindSqlEditorFrame(Tab);
-    if (SqlFrame <> nil) and SameText(SqlFrame.ActiveProfileId, AProfileId) and SqlFrame.IsConnected then
-    begin
-      Inc(Result.ActiveCount);
-      if SqlFrame.IsExecuting then
-        Inc(Result.BusyCount)
-      else if SqlFrame.HasActiveTransaction then
-        Inc(Result.InTransactionCount);
-    end;
-
-    ScriptFrame := FindScriptExecutorFrame(Tab);
-    if (ScriptFrame <> nil) and SameText(ScriptFrame.ActiveProfileId, AProfileId) and ScriptFrame.IsConnected then
-    begin
-      Inc(Result.ActiveCount);
-      if ScriptFrame.IsBusy then
-        Inc(Result.BusyCount)
-      else if ScriptFrame.HasActiveTransaction then
-        Inc(Result.InTransactionCount);
-    end;
-
-    MonFrame := FindMonitorFrame(Tab);
-    if (MonFrame <> nil) and SameText(MonFrame.ActiveProfileId, AProfileId) and MonFrame.IsConnected then
-      Inc(Result.ActiveCount);
-
-    CompFrame := FindComparerFrame(Tab);
-    if (CompFrame <> nil) and CompFrame.IsBusy and CompFrame.UsesProfile(AProfileId) then
-    begin
-      Inc(Result.ActiveCount);
-      Inc(Result.BusyCount);
-    end;
+  if FFloatingForms <> nil then
+  begin
+    for I := 0 to FFloatingForms.Count - 1 do
+      CheckControlSession(TInternalFloatingWindow(FFloatingForms[I]).ContentFrame);
   end;
 end;
 
 function TMainForm.DisconnectProfileSessions(const AProfileId: string): Integer;
 var
-  I: Integer;
+  I, J: Integer;
   Tab: TTabSheet;
-  SqlFrame: TSqlEditorFrame;
-  ScriptFrame: TScriptExecutorFrame;
-  MonFrame: TDatabaseMonitorFrame;
-  CompFrame: TDatabaseComparerFrame;
+
+  procedure DisconnectControlSession(const AControl: TControl);
+  var
+    SqlFrame: TSqlEditorFrame;
+    ScriptFrame: TScriptExecutorFrame;
+    MonFrame: TDatabaseMonitorFrame;
+    CompFrame: TDatabaseComparerFrame;
+  begin
+    if AControl is TSqlEditorFrame then
+    begin
+      SqlFrame := TSqlEditorFrame(AControl);
+      if SameText(SqlFrame.ActiveProfileId, AProfileId) and SqlFrame.IsConnected then
+      begin
+        SqlFrame.DisconnectSession;
+        Inc(Result);
+      end;
+    end
+    else if AControl is TScriptExecutorFrame then
+    begin
+      ScriptFrame := TScriptExecutorFrame(AControl);
+      if SameText(ScriptFrame.ActiveProfileId, AProfileId) and ScriptFrame.IsConnected then
+      begin
+        ScriptFrame.DisconnectSession;
+        Inc(Result);
+      end;
+    end
+    else if AControl is TDatabaseMonitorFrame then
+    begin
+      MonFrame := TDatabaseMonitorFrame(AControl);
+      if SameText(MonFrame.ActiveProfileId, AProfileId) and MonFrame.IsConnected then
+      begin
+        MonFrame.Disconnect;
+        Inc(Result);
+      end;
+    end
+    else if AControl is TDatabaseComparerFrame then
+    begin
+      CompFrame := TDatabaseComparerFrame(AControl);
+      if CompFrame.IsBusy and CompFrame.UsesProfile(AProfileId) then
+      begin
+        CompFrame.DisconnectAndCancel;
+        Inc(Result);
+      end;
+    end;
+  end;
+
 begin
   Result := 0;
   if (pgEditors = nil) or (Trim(AProfileId) = '') then
@@ -1340,34 +1664,14 @@ begin
   for I := 0 to pgEditors.PageCount - 1 do
   begin
     Tab := pgEditors.Pages[I];
+    for J := 0 to Tab.ControlCount - 1 do
+      DisconnectControlSession(Tab.Controls[J]);
+  end;
 
-    SqlFrame := FindSqlEditorFrame(Tab);
-    if (SqlFrame <> nil) and SameText(SqlFrame.ActiveProfileId, AProfileId) and SqlFrame.IsConnected then
-    begin
-      SqlFrame.DisconnectSession;
-      Inc(Result);
-    end;
-
-    ScriptFrame := FindScriptExecutorFrame(Tab);
-    if (ScriptFrame <> nil) and SameText(ScriptFrame.ActiveProfileId, AProfileId) and ScriptFrame.IsConnected then
-    begin
-      ScriptFrame.DisconnectSession;
-      Inc(Result);
-    end;
-
-    MonFrame := FindMonitorFrame(Tab);
-    if (MonFrame <> nil) and SameText(MonFrame.ActiveProfileId, AProfileId) and MonFrame.IsConnected then
-    begin
-      MonFrame.Disconnect;
-      Inc(Result);
-    end;
-
-    CompFrame := FindComparerFrame(Tab);
-    if (CompFrame <> nil) and CompFrame.IsBusy and CompFrame.UsesProfile(AProfileId) then
-    begin
-      CompFrame.DisconnectAndCancel;
-      Inc(Result);
-    end;
+  if FFloatingForms <> nil then
+  begin
+    for I := 0 to FFloatingForms.Count - 1 do
+      DisconnectControlSession(TInternalFloatingWindow(FFloatingForms[I]).ContentFrame);
   end;
 end;
 
@@ -1377,13 +1681,21 @@ var
   Frame: TSqlEditorFrame;
 begin
   Result := 0;
-  if pgEditors = nil then
-    Exit;
-  for I := 0 to pgEditors.PageCount - 1 do
+  if pgEditors <> nil then
   begin
-    Frame := FindSqlEditorFrame(pgEditors.Pages[I]);
-    if (Frame <> nil) and Frame.IsExecuting then
-      Inc(Result);
+    for I := 0 to pgEditors.PageCount - 1 do
+    begin
+      Frame := FindSqlEditorFrame(pgEditors.Pages[I]);
+      if (Frame <> nil) and Frame.IsExecuting then
+        Inc(Result);
+    end;
+  end;
+  if FFloatingForms <> nil then
+  begin
+    for I := 0 to FFloatingForms.Count - 1 do
+      if (TInternalFloatingWindow(FFloatingForms[I]).ContentFrame is TSqlEditorFrame) and
+         TSqlEditorFrame(TInternalFloatingWindow(FFloatingForms[I]).ContentFrame).IsExecuting then
+        Inc(Result);
   end;
 end;
 
@@ -1393,13 +1705,21 @@ var
   CompFrame: TDatabaseComparerFrame;
 begin
   Result := 0;
-  if pgEditors = nil then
-    Exit;
-  for I := 0 to pgEditors.PageCount - 1 do
+  if pgEditors <> nil then
   begin
-    CompFrame := FindComparerFrame(pgEditors.Pages[I]);
-    if (CompFrame <> nil) and CompFrame.IsBusy then
-      Inc(Result);
+    for I := 0 to pgEditors.PageCount - 1 do
+    begin
+      CompFrame := FindComparerFrame(pgEditors.Pages[I]);
+      if (CompFrame <> nil) and CompFrame.IsBusy then
+        Inc(Result);
+    end;
+  end;
+  if FFloatingForms <> nil then
+  begin
+    for I := 0 to FFloatingForms.Count - 1 do
+      if (TInternalFloatingWindow(FFloatingForms[I]).ContentFrame is TDatabaseComparerFrame) and
+         TDatabaseComparerFrame(TInternalFloatingWindow(FFloatingForms[I]).ContentFrame).IsBusy then
+        Inc(Result);
   end;
 end;
 
@@ -1409,13 +1729,21 @@ var
   ScriptFrame: TScriptExecutorFrame;
 begin
   Result := 0;
-  if pgEditors = nil then
-    Exit;
-  for I := 0 to pgEditors.PageCount - 1 do
+  if pgEditors <> nil then
   begin
-    ScriptFrame := FindScriptExecutorFrame(pgEditors.Pages[I]);
-    if (ScriptFrame <> nil) and ScriptFrame.IsBusy then
-      Inc(Result);
+    for I := 0 to pgEditors.PageCount - 1 do
+    begin
+      ScriptFrame := FindScriptExecutorFrame(pgEditors.Pages[I]);
+      if (ScriptFrame <> nil) and ScriptFrame.IsBusy then
+        Inc(Result);
+    end;
+  end;
+  if FFloatingForms <> nil then
+  begin
+    for I := 0 to FFloatingForms.Count - 1 do
+      if (TInternalFloatingWindow(FFloatingForms[I]).ContentFrame is TScriptExecutorFrame) and
+         TScriptExecutorFrame(TInternalFloatingWindow(FFloatingForms[I]).ContentFrame).IsBusy then
+        Inc(Result);
   end;
 end;
 
@@ -1425,13 +1753,21 @@ var
   TableFrame: TTableEditorFrame;
 begin
   Result := 0;
-  if pgEditors = nil then
-    Exit;
-  for I := 0 to pgEditors.PageCount - 1 do
+  if pgEditors <> nil then
   begin
-    TableFrame := FindTableEditorFrame(pgEditors.Pages[I]);
-    if (TableFrame <> nil) and TableFrame.HasUnsavedTriggerChanges then
-      Inc(Result);
+    for I := 0 to pgEditors.PageCount - 1 do
+    begin
+      TableFrame := FindTableEditorFrame(pgEditors.Pages[I]);
+      if (TableFrame <> nil) and TableFrame.HasUnsavedTriggerChanges then
+        Inc(Result);
+    end;
+  end;
+  if FFloatingForms <> nil then
+  begin
+    for I := 0 to FFloatingForms.Count - 1 do
+      if (TInternalFloatingWindow(FFloatingForms[I]).ContentFrame is TTableEditorFrame) and
+         TTableEditorFrame(TInternalFloatingWindow(FFloatingForms[I]).ContentFrame).HasUnsavedTriggerChanges then
+        Inc(Result);
   end;
 end;
 
@@ -1460,6 +1796,20 @@ procedure TMainForm.HandleTableStructureChanged(const AProfileId: string);
 var
   I, J: Integer;
   Tab: TTabSheet;
+
+  procedure ClearControlCache(const AControl: TControl);
+  begin
+    if (AControl is TSqlEditorFrame) and
+       SameText(TSqlEditorFrame(AControl).ActiveProfileId, AProfileId) then
+      TSqlEditorFrame(AControl).ClearMetadataCache
+    else if (AControl is TObjectEditorFrame) and
+            SameText(TObjectEditorFrame(AControl).ProfileId, AProfileId) then
+      TObjectEditorFrame(AControl).ClearMetadataCache
+    else if (AControl is TTableEditorFrame) and
+            SameText(TTableEditorFrame(AControl).ProfileId, AProfileId) then
+      TTableEditorFrame(AControl).ClearMetadataCache;
+  end;
+
 begin
   if (pgEditors = nil) or (Trim(AProfileId) = '') then
     Exit;
@@ -1469,17 +1819,12 @@ begin
   begin
     Tab := pgEditors.Pages[I];
     for J := 0 to Tab.ControlCount - 1 do
-    begin
-      if (Tab.Controls[J] is TSqlEditorFrame) and
-         SameText(TSqlEditorFrame(Tab.Controls[J]).ActiveProfileId, AProfileId) then
-        TSqlEditorFrame(Tab.Controls[J]).ClearMetadataCache
-      else if (Tab.Controls[J] is TObjectEditorFrame) and
-              SameText(TObjectEditorFrame(Tab.Controls[J]).ProfileId, AProfileId) then
-        TObjectEditorFrame(Tab.Controls[J]).ClearMetadataCache
-      else if (Tab.Controls[J] is TTableEditorFrame) and
-              SameText(TTableEditorFrame(Tab.Controls[J]).ProfileId, AProfileId) then
-        TTableEditorFrame(Tab.Controls[J]).ClearMetadataCache;
-    end;
+      ClearControlCache(Tab.Controls[J]);
+  end;
+  if FFloatingForms <> nil then
+  begin
+    for I := 0 to FFloatingForms.Count - 1 do
+      ClearControlCache(TInternalFloatingWindow(FFloatingForms[I]).ContentFrame);
   end;
 end;
 
@@ -1494,6 +1839,7 @@ var
   I: Integer;
   Tab: TTabSheet;
   TableFrame: TTableEditorFrame;
+  FloatWin: TInternalFloatingWindow;
   CleanTableName: string;
 begin
   CleanTableName := Trim(ATableName);
@@ -1513,6 +1859,25 @@ begin
     end;
   end;
 
+  if FFloatingForms <> nil then
+  begin
+    for I := 0 to FFloatingForms.Count - 1 do
+    begin
+      FloatWin := TInternalFloatingWindow(FFloatingForms[I]);
+      if FloatWin.ContentFrame is TTableEditorFrame then
+      begin
+        TableFrame := TTableEditorFrame(FloatWin.ContentFrame);
+        if SameText(TableFrame.ProfileId, AProfile.Id) and
+           SameText(TableFrame.TableName, CleanTableName) then
+        begin
+          FloatWin.RestoreFromMinimized;
+          ActivateFloatingWindow(FloatWin);
+          Exit;
+        end;
+      end;
+    end;
+  end;
+
   Inc(FTabCounter);
   Tab := TTabSheet.Create(pgEditors);
   Tab.PageControl := pgEditors;
@@ -1529,6 +1894,9 @@ begin
   TableFrame.Initialize(AProfile, CleanTableName, FManageTableStructure);
 
   pgEditors.ActivePage := Tab;
+  UpdateWorkspaceHostVisibility;
+  if FFloatingWindowsMode and (not FRestoringWorkspace) then
+    DetachTabToFloatingWindow(Tab);
 end;
 
 procedure TMainForm.HandleOpenTableDependency(
@@ -1565,6 +1933,7 @@ var
   I, J: Integer;
   Tab: TTabSheet;
   ObjFrame: TObjectEditorFrame;
+  FloatWin: TInternalFloatingWindow;
   DDL, Prefix: string;
 begin
   if AProfile = nil then
@@ -1585,6 +1954,26 @@ begin
              SameText(ObjFrame.ObjectName, AObjectName) then
           begin
             pgEditors.ActivePage := Tab;
+            Exit;
+          end;
+        end;
+      end;
+    end;
+
+    if FFloatingForms <> nil then
+    begin
+      for I := 0 to FFloatingForms.Count - 1 do
+      begin
+        FloatWin := TInternalFloatingWindow(FFloatingForms[I]);
+        if FloatWin.ContentFrame is TObjectEditorFrame then
+        begin
+          ObjFrame := TObjectEditorFrame(FloatWin.ContentFrame);
+          if SameText(ObjFrame.ProfileId, AProfile.Id) and
+             (ObjFrame.ObjectKind = AKind) and
+             SameText(ObjFrame.ObjectName, AObjectName) then
+          begin
+            FloatWin.RestoreFromMinimized;
+            ActivateFloatingWindow(FloatWin);
             Exit;
           end;
         end;
@@ -1638,6 +2027,9 @@ begin
   ObjFrame.Initialize(AProfile, AKind, AObjectName, FManageObjects, DDL, AIsNew);
 
   pgEditors.ActivePage := Tab;
+  UpdateWorkspaceHostVisibility;
+  if FFloatingWindowsMode and (not FRestoringWorkspace) then
+    DetachTabToFloatingWindow(Tab);
 end;
 
 procedure TMainForm.OpenMonitorTab(const AInitialProfileId: string);
@@ -1667,6 +2059,9 @@ begin
   MonFrame.Initialize(FFactory, FMonitorUseCase, FConnections, TargetId);
 
   pgEditors.ActivePage := Tab;
+  UpdateWorkspaceHostVisibility;
+  if FFloatingWindowsMode and (not FRestoringWorkspace) then
+    DetachTabToFloatingWindow(Tab);
 end;
 
 procedure TMainForm.OpenComparerTab(const AInitialSourceId: string);
@@ -1697,6 +2092,9 @@ begin
   CompFrame.Initialize(FFactory, FConnections, TargetId);
 
   pgEditors.ActivePage := Tab;
+  UpdateWorkspaceHostVisibility;
+  if FFloatingWindowsMode and (not FRestoringWorkspace) then
+    DetachTabToFloatingWindow(Tab);
 end;
 
 procedure TMainForm.OpenScriptExecutorTab(
@@ -1732,6 +2130,9 @@ begin
     ScriptFrame.SetScriptText(AInitialScript);
 
   pgEditors.ActivePage := Tab;
+  UpdateWorkspaceHostVisibility;
+  if FFloatingWindowsMode and (not FRestoringWorkspace) then
+    DetachTabToFloatingWindow(Tab);
 end;
 
 procedure TMainForm.OpenMaintenanceDialog(
@@ -1967,14 +2368,20 @@ begin
       pnlLeft.Width := FLastLeftPanelWidth;
     end;
     SetSidebarVisible(State.LeftPanelVisible);
+    FFloatingWindowsMode := State.FloatingWindowsMode;
+    if miToolFloatingWindows <> nil then
+      miToolFloatingWindows.Checked := FFloatingWindowsMode;
 
     RestoreTreeState(State);
 
     if Length(State.Tabs) = 0 then
     begin
-      OpenNewEditorTab;
+      if not FFloatingWindowsMode then
+        OpenNewEditorTab;
       Exit;
     end;
+
+    FRestoringWorkspace := True;
 
     for I := 0 to High(State.Tabs) do
     begin
@@ -2076,11 +2483,18 @@ begin
       end;
     end;
 
-    if pgEditors.PageCount = 0 then
+    if FFloatingWindowsMode then
+    begin
+      while pgEditors.PageCount > 0 do
+        DetachTabToFloatingWindow(pgEditors.Pages[0]);
+    end
+    else if (pgEditors.PageCount = 0) then
       OpenNewEditorTab
     else if (State.ActiveTabIndex >= 0) and (State.ActiveTabIndex < pgEditors.PageCount) then
       pgEditors.ActivePageIndex := State.ActiveTabIndex;
+    UpdateWorkspaceHostVisibility;
   finally
+    FRestoringWorkspace := False;
     State.Free;
   end;
 end;
@@ -2090,15 +2504,98 @@ var
   State: TWorkspaceState;
   I, J: Integer;
   Tab: TTabSheet;
-  Frame: TSqlEditorFrame;
-  TableFrame: TTableEditorFrame;
-  ObjFrame: TObjectEditorFrame;
-  MonFrame: TDatabaseMonitorFrame;
-  CompFrame: TDatabaseComparerFrame;
-  ScriptFrame: TScriptExecutorFrame;
-  Item: TWorkspaceTabState;
-  TabTitle: string;
   Node: TTreeNode;
+
+  procedure SaveControlToState(const AControl: TControl; const ADefaultTitle: string);
+  var
+    Frame: TSqlEditorFrame;
+    TableFrame: TTableEditorFrame;
+    ObjFrame: TObjectEditorFrame;
+    MonFrame: TDatabaseMonitorFrame;
+    CompFrame: TDatabaseComparerFrame;
+    ScriptFrame: TScriptExecutorFrame;
+    Item: TWorkspaceTabState;
+    TabTitle: string;
+  begin
+    if AControl = nil then
+      Exit;
+    Item := Default(TWorkspaceTabState);
+    if AControl is TSqlEditorFrame then
+    begin
+      Frame := TSqlEditorFrame(AControl);
+      TabTitle := Trim(Frame.BaseTabCaption);
+      if TabTitle = '' then
+        TabTitle := ADefaultTitle;
+      Item.Kind := wtkSql;
+      Item.Title := TabTitle;
+      Item.ProfileId := Frame.ActiveProfileId;
+      Item.SqlText := Frame.SqlText;
+      Item.BatchSize := Frame.BatchSizeText;
+      Item.MemoryLimit := Frame.MemoryLimitText;
+      Item.AutoCommit := Frame.AutoCommit;
+      Item.CaretX := Frame.SynEdit1.CaretX;
+      Item.CaretY := Frame.SynEdit1.CaretY;
+      Item.TopLine := Frame.SynEdit1.TopLine;
+      State.AddTab(Item);
+    end
+    else if AControl is TTableEditorFrame then
+    begin
+      TableFrame := TTableEditorFrame(AControl);
+      Item.Kind := wtkTable;
+      Item.Title := ADefaultTitle;
+      Item.ProfileId := TableFrame.ProfileId;
+      Item.ObjectName := TableFrame.TableName;
+      Item.SubTabIndex := TableFrame.pgTable.ActivePageIndex;
+      State.AddTab(Item);
+    end
+    else if AControl is TObjectEditorFrame then
+    begin
+      ObjFrame := TObjectEditorFrame(AControl);
+      Item.Kind := wtkObject;
+      Item.Title := ADefaultTitle;
+      Item.ProfileId := ObjFrame.ProfileId;
+      Item.ObjectKind := Ord(ObjFrame.ObjectKind);
+      Item.ObjectName := ObjFrame.ObjectName;
+      Item.IsNewObject := ObjFrame.IsNewObject;
+      Item.IsDirty := ObjFrame.IsDirty;
+      if ObjFrame.IsDirty or ObjFrame.IsNewObject then
+        Item.SqlText := ObjFrame.SynEdit1.Lines.Text;
+      Item.CaretX := ObjFrame.SynEdit1.CaretX;
+      Item.CaretY := ObjFrame.SynEdit1.CaretY;
+      Item.TopLine := ObjFrame.SynEdit1.TopLine;
+      State.AddTab(Item);
+    end
+    else if AControl is TDatabaseMonitorFrame then
+    begin
+      MonFrame := TDatabaseMonitorFrame(AControl);
+      Item.Kind := wtkMonitor;
+      Item.Title := ADefaultTitle;
+      Item.ProfileId := MonFrame.ActiveProfileId;
+      State.AddTab(Item);
+    end
+    else if AControl is TDatabaseComparerFrame then
+    begin
+      CompFrame := TDatabaseComparerFrame(AControl);
+      Item.Kind := wtkComparer;
+      Item.Title := ADefaultTitle;
+      Item.ProfileId := CompFrame.SourceProfileId;
+      Item.TargetProfileId := CompFrame.TargetProfileId;
+      State.AddTab(Item);
+    end
+    else if AControl is TScriptExecutorFrame then
+    begin
+      ScriptFrame := TScriptExecutorFrame(AControl);
+      Item.Kind := wtkScript;
+      Item.Title := ADefaultTitle;
+      Item.ProfileId := ScriptFrame.ActiveProfileId;
+      Item.SqlText := ScriptFrame.SynEdit1.Lines.Text;
+      Item.CaretX := ScriptFrame.SynEdit1.CaretX;
+      Item.CaretY := ScriptFrame.SynEdit1.CaretY;
+      Item.TopLine := ScriptFrame.SynEdit1.TopLine;
+      State.AddTab(Item);
+    end;
+  end;
+
 begin
   if FWorkspaceRepo = nil then
     Exit;
@@ -2124,6 +2621,7 @@ begin
       State.WindowHeight := Height;
     end;
     State.LeftPanelVisible := pnlLeft.Visible;
+    State.FloatingWindowsMode := FFloatingWindowsMode;
     if pnlLeft.Visible then
       State.LeftPanelWidth := pnlLeft.Width
     else
@@ -2148,89 +2646,23 @@ begin
       Tab := pgEditors.Pages[I];
       for J := 0 to Tab.ControlCount - 1 do
       begin
-        Item := Default(TWorkspaceTabState);
-        if Tab.Controls[J] is TSqlEditorFrame then
+        if Tab.Controls[J] is TFrame then
         begin
-          Frame := TSqlEditorFrame(Tab.Controls[J]);
-          TabTitle := Trim(Frame.BaseTabCaption);
-          if TabTitle = '' then
-            TabTitle := StripEditorTabCloseSuffix(Tab.Caption);
-          Item.Kind := wtkSql;
-          Item.Title := TabTitle;
-          Item.ProfileId := Frame.ActiveProfileId;
-          Item.SqlText := Frame.SqlText;
-          Item.BatchSize := Frame.BatchSizeText;
-          Item.MemoryLimit := Frame.MemoryLimitText;
-          Item.AutoCommit := Frame.AutoCommit;
-          Item.CaretX := Frame.SynEdit1.CaretX;
-          Item.CaretY := Frame.SynEdit1.CaretY;
-          Item.TopLine := Frame.SynEdit1.TopLine;
-          State.AddTab(Item);
-          Break;
-        end
-        else if Tab.Controls[J] is TTableEditorFrame then
-        begin
-          TableFrame := TTableEditorFrame(Tab.Controls[J]);
-          Item.Kind := wtkTable;
-          Item.Title := StripEditorTabCloseSuffix(Tab.Caption);
-          Item.ProfileId := TableFrame.ProfileId;
-          Item.ObjectName := TableFrame.TableName;
-          Item.SubTabIndex := TableFrame.pgTable.ActivePageIndex;
-          State.AddTab(Item);
-          Break;
-        end
-        else if Tab.Controls[J] is TObjectEditorFrame then
-        begin
-          ObjFrame := TObjectEditorFrame(Tab.Controls[J]);
-          Item.Kind := wtkObject;
-          Item.Title := StripEditorTabCloseSuffix(Tab.Caption);
-          Item.ProfileId := ObjFrame.ProfileId;
-          Item.ObjectKind := Ord(ObjFrame.ObjectKind);
-          Item.ObjectName := ObjFrame.ObjectName;
-          Item.IsNewObject := ObjFrame.IsNewObject;
-          Item.IsDirty := ObjFrame.IsDirty;
-          if ObjFrame.IsDirty or ObjFrame.IsNewObject then
-            Item.SqlText := ObjFrame.SynEdit1.Lines.Text;
-          Item.CaretX := ObjFrame.SynEdit1.CaretX;
-          Item.CaretY := ObjFrame.SynEdit1.CaretY;
-          Item.TopLine := ObjFrame.SynEdit1.TopLine;
-          State.AddTab(Item);
-          Break;
-        end
-        else if Tab.Controls[J] is TDatabaseMonitorFrame then
-        begin
-          MonFrame := TDatabaseMonitorFrame(Tab.Controls[J]);
-          Item.Kind := wtkMonitor;
-          Item.Title := StripEditorTabCloseSuffix(Tab.Caption);
-          Item.ProfileId := MonFrame.ActiveProfileId;
-          State.AddTab(Item);
-          Break;
-        end
-        else if Tab.Controls[J] is TDatabaseComparerFrame then
-        begin
-          CompFrame := TDatabaseComparerFrame(Tab.Controls[J]);
-          Item.Kind := wtkComparer;
-          Item.Title := StripEditorTabCloseSuffix(Tab.Caption);
-          Item.ProfileId := CompFrame.SourceProfileId;
-          Item.TargetProfileId := CompFrame.TargetProfileId;
-          State.AddTab(Item);
-          Break;
-        end
-        else if Tab.Controls[J] is TScriptExecutorFrame then
-        begin
-          ScriptFrame := TScriptExecutorFrame(Tab.Controls[J]);
-          Item.Kind := wtkScript;
-          Item.Title := StripEditorTabCloseSuffix(Tab.Caption);
-          Item.ProfileId := ScriptFrame.ActiveProfileId;
-          Item.SqlText := ScriptFrame.SynEdit1.Lines.Text;
-          Item.CaretX := ScriptFrame.SynEdit1.CaretX;
-          Item.CaretY := ScriptFrame.SynEdit1.CaretY;
-          Item.TopLine := ScriptFrame.SynEdit1.TopLine;
-          State.AddTab(Item);
+          SaveControlToState(Tab.Controls[J], StripEditorTabCloseSuffix(Tab.Caption));
           Break;
         end;
       end;
     end;
+
+    if FFloatingForms <> nil then
+    begin
+      for I := 0 to FFloatingForms.Count - 1 do
+        SaveControlToState(
+          TInternalFloatingWindow(FFloatingForms[I]).ContentFrame,
+          TInternalFloatingWindow(FFloatingForms[I]).OriginalTitle
+        );
+    end;
+
     FWorkspaceRepo.Save(State);
   finally
     State.Free;
@@ -2655,6 +3087,7 @@ begin
       tvConnections.Items.EndUpdate;
       Screen.Cursor := crDefault;
     end;
+    UpdateActiveDatabaseVisuals;
     if Trim(edtTreeFilter.Text) <> '' then
     begin
       ApplyTreeFilter;
@@ -2716,6 +3149,7 @@ begin
       tvConnections.Items.EndUpdate;
       Screen.Cursor := crDefault;
     end;
+    UpdateActiveDatabaseVisuals;
     if Trim(edtTreeFilter.Text) <> '' then
     begin
       ApplyTreeFilter;
@@ -2833,7 +3267,9 @@ procedure TMainForm.btnNewTabClick(Sender: TObject);
 var
   Profile: TConnectionProfile;
 begin
-  Profile := SelectedProfile;
+  Profile := ActiveDatabaseProfile;
+  if Profile = nil then
+    Profile := SelectedProfile;
   if Profile <> nil then
     OpenNewEditorTab(Profile.Id, Profile.Name, Profile)
   else
@@ -2852,13 +3288,15 @@ begin
       Exit(I);
 end;
 
-procedure TMainForm.CloseEditorTab(const ATab: TTabSheet);
+function TMainForm.CanCloseEditorFrame(const AFrame: TControl; const AHostTab: TTabSheet): Boolean;
   function ConfirmBusyTabClose(const ATitle, AMessage: string): Boolean;
   begin
-    pgEditors.ActivePage := ATab;
+    if AHostTab <> nil then
+      pgEditors.ActivePage := AHostTab;
     Result := (MessageDlg(ATitle, AMessage, mtConfirmation, [mbYes, mbNo], 0) = mrYes) and
-              not (csDestroying in ComponentState) and
-              (FindEditorTabIndex(ATab) >= 0);
+              not (csDestroying in ComponentState);
+    if AHostTab <> nil then
+      Result := Result and (FindEditorTabIndex(AHostTab) >= 0);
   end;
 
 var
@@ -2867,69 +3305,402 @@ var
   ScriptFrame: TScriptExecutorFrame;
   TableFrame: TTableEditorFrame;
 begin
+  Result := False;
+  if (csDestroying in ComponentState) or (AFrame = nil) then
+    Exit;
+
+  if AFrame is TSqlEditorFrame then
+  begin
+    Frame := TSqlEditorFrame(AFrame);
+    if Frame.IsExecuting then
+    begin
+      if not ConfirmBusyTabClose(
+           'Consulta em Execução',
+           'Esta aba possui uma consulta em execução em segundo plano. Deseja cancelar a consulta e fechar a aba?'
+         ) then
+        Exit;
+      Frame.DetachAndCancel;
+    end;
+  end
+  else if AFrame is TDatabaseComparerFrame then
+  begin
+    CompFrame := TDatabaseComparerFrame(AFrame);
+    if CompFrame.IsBusy then
+    begin
+      if not ConfirmBusyTabClose(
+           'Comparação / Script em Execução',
+           'Esta aba está executando uma comparação ou aplicação de script em segundo plano. Deseja cancelar e fechar a aba?'
+         ) then
+        Exit;
+      CompFrame.DetachAndCancel;
+    end;
+  end
+  else if AFrame is TScriptExecutorFrame then
+  begin
+    ScriptFrame := TScriptExecutorFrame(AFrame);
+    if ScriptFrame.IsBusy then
+    begin
+      if not ConfirmBusyTabClose(
+           'Script em Execução',
+           'Esta aba possui um script em execução em segundo plano. Deseja cancelar e fechar a aba?'
+         ) then
+        Exit;
+      ScriptFrame.DetachAndCancel;
+    end;
+  end
+  else if AFrame is TTableEditorFrame then
+  begin
+    TableFrame := TTableEditorFrame(AFrame);
+    if TableFrame.HasUnsavedTriggerChanges then
+    begin
+      if not ConfirmBusyTabClose(
+           'Trigger com Alterações Não Compiladas',
+           'Esta tabela possui alterações não compiladas em uma trigger. Deseja descartar as alterações e fechar a aba?'
+         ) then
+        Exit;
+    end;
+  end;
+
+  Result := True;
+end;
+
+function TMainForm.TryDetachAndFreeTab(const ATab: TTabSheet): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
   if (csDestroying in ComponentState) or (ATab = nil) or (FindEditorTabIndex(ATab) < 0) then
     Exit;
 
-  if pgEditors.PageCount <= 1 then
+  for I := 0 to ATab.ControlCount - 1 do
   begin
-    MessageDlg('Aviso', 'Mantenha pelo menos uma aba de editor aberta.', mtInformation, [mbOK], 0);
-    Exit;
+    if ATab.Controls[I] is TFrame then
+    begin
+      if not CanCloseEditorFrame(ATab.Controls[I], ATab) then
+        Exit;
+    end;
   end;
 
-  Frame := FindSqlEditorFrame(ATab);
-  if (Frame <> nil) and Frame.IsExecuting then
-  begin
-    if not ConfirmBusyTabClose(
-         'Consulta em Execução',
-         'Esta aba possui uma consulta em execução em segundo plano. Deseja cancelar a consulta e fechar a aba?'
-       ) then
-      Exit;
-    Frame := FindSqlEditorFrame(ATab);
-    if Frame <> nil then
-      Frame.DetachAndCancel;
-  end;
-
-  CompFrame := FindComparerFrame(ATab);
-  if (CompFrame <> nil) and CompFrame.IsBusy then
-  begin
-    if not ConfirmBusyTabClose(
-         'Comparação / Script em Execução',
-         'Esta aba está executando uma comparação ou aplicação de script em segundo plano. Deseja cancelar e fechar a aba?'
-       ) then
-      Exit;
-    CompFrame := FindComparerFrame(ATab);
-    if CompFrame <> nil then
-      CompFrame.DetachAndCancel;
-  end;
-
-  ScriptFrame := FindScriptExecutorFrame(ATab);
-  if (ScriptFrame <> nil) and ScriptFrame.IsBusy then
-  begin
-    if not ConfirmBusyTabClose(
-         'Script em Execução',
-         'Esta aba possui um script em execução em segundo plano. Deseja cancelar e fechar a aba?'
-       ) then
-      Exit;
-    ScriptFrame := FindScriptExecutorFrame(ATab);
-    if ScriptFrame <> nil then
-      ScriptFrame.DetachAndCancel;
-  end;
-
-  TableFrame := FindTableEditorFrame(ATab);
-  if (TableFrame <> nil) and TableFrame.HasUnsavedTriggerChanges then
-  begin
-    if not ConfirmBusyTabClose(
-         'Trigger com Alterações Não Compiladas',
-         'Esta tabela possui alterações não compiladas em uma trigger. Deseja descartar as alterações e fechar a aba?'
-       ) then
-      Exit;
-  end;
-
-  if (csDestroying in ComponentState) or (pgEditors.PageCount <= 1) or (FindEditorTabIndex(ATab) < 0) then
+  if (csDestroying in ComponentState) or (FindEditorTabIndex(ATab) < 0) then
     Exit;
 
   ATab.Free;
+  Result := True;
+end;
+
+procedure TMainForm.CloseEditorTab(const ATab: TTabSheet);
+begin
+  if (csDestroying in ComponentState) or (ATab = nil) or (FindEditorTabIndex(ATab) < 0) then
+    Exit;
+
+  if TryDetachAndFreeTab(ATab) then
+  begin
+    UpdateWorkspaceHostVisibility;
+    TrimProcessMemoryUsage;
+  end;
+end;
+
+procedure TMainForm.CloseOtherEditorTabs(const AKeepTab: TTabSheet);
+var
+  I: Integer;
+begin
+  if (csDestroying in ComponentState) or (pgEditors = nil) or (AKeepTab = nil) then
+    Exit;
+
+  for I := pgEditors.PageCount - 1 downto 0 do
+  begin
+    if (I < pgEditors.PageCount) and (pgEditors.Pages[I] <> AKeepTab) then
+      TryDetachAndFreeTab(pgEditors.Pages[I]);
+  end;
+  UpdateWorkspaceHostVisibility;
   TrimProcessMemoryUsage;
+end;
+
+procedure TMainForm.CloseAllEditorTabs;
+var
+  I: Integer;
+  FloatWin: TInternalFloatingWindow;
+begin
+  if (csDestroying in ComponentState) or (pgEditors = nil) then
+    Exit;
+
+  for I := pgEditors.PageCount - 1 downto 0 do
+  begin
+    if I < pgEditors.PageCount then
+      TryDetachAndFreeTab(pgEditors.Pages[I]);
+  end;
+
+  if FFloatingForms <> nil then
+  begin
+    for I := FFloatingForms.Count - 1 downto 0 do
+    begin
+      if I < FFloatingForms.Count then
+      begin
+        FloatWin := TInternalFloatingWindow(FFloatingForms[I]);
+        if CanCloseEditorFrame(FloatWin.ContentFrame, nil) then
+        begin
+          FFloatingForms.Remove(FloatWin);
+          if FActiveFloatingWindow = FloatWin then
+            FActiveFloatingWindow := nil;
+          FloatWin.OnActivateRequest := nil;
+          FloatWin.OnReattachRequest := nil;
+          FloatWin.OnCloseRequest := nil;
+          FloatWin.Free;
+        end;
+      end;
+    end;
+  end;
+
+  UpdateWorkspaceHostVisibility;
+  TrimProcessMemoryUsage;
+end;
+
+procedure TMainForm.UpdateWorkspaceHostVisibility;
+var
+  I: Integer;
+begin
+  if pgEditors = nil then
+    Exit;
+  pgEditors.Visible := (pgEditors.PageCount > 0);
+  if pgEditors.Visible then
+  begin
+    pgEditors.SendToBack;
+    {$IFDEF WINDOWS}
+    if pgEditors.HandleAllocated then
+      LCLIntf.SetWindowPos(pgEditors.Handle, HWND_BOTTOM, 0, 0, 0, 0,
+        SWP_NOACTIVATE or SWP_NOMOVE or SWP_NOSIZE);
+    {$ENDIF}
+  end;
+  if FFloatingForms <> nil then
+  begin
+    for I := 0 to FFloatingForms.Count - 1 do
+      TInternalFloatingWindow(FFloatingForms[I]).BringWindowToTop;
+    if FActiveFloatingWindow <> nil then
+      FActiveFloatingWindow.BringWindowToTop;
+  end;
+end;
+
+procedure TMainForm.ActivateFloatingWindow(const AWin: TInternalFloatingWindow);
+var
+  I: Integer;
+  Item: TInternalFloatingWindow;
+begin
+  if (AWin = nil) or (FFloatingForms = nil) or (FFloatingForms.IndexOf(AWin) < 0) then
+    Exit;
+  FFloatingForms.Remove(AWin);
+  FFloatingForms.Add(AWin);
+  FActiveFloatingWindow := AWin;
+  if (pgEditors <> nil) and pgEditors.Visible then
+  begin
+    pgEditors.SendToBack;
+    {$IFDEF WINDOWS}
+    if pgEditors.HandleAllocated then
+      LCLIntf.SetWindowPos(pgEditors.Handle, HWND_BOTTOM, 0, 0, 0, 0,
+        SWP_NOACTIVATE or SWP_NOMOVE or SWP_NOSIZE);
+    {$ENDIF}
+  end;
+  for I := 0 to FFloatingForms.Count - 1 do
+  begin
+    Item := TInternalFloatingWindow(FFloatingForms[I]);
+    Item.SetActiveVisual(Item = AWin);
+  end;
+  AWin.BringWindowToTop;
+end;
+
+procedure TMainForm.HandleMainFormActivate(Sender: TObject);
+begin
+  if (FActiveFloatingWindow <> nil) and (FFloatingForms <> nil) and
+     (FFloatingForms.IndexOf(FActiveFloatingWindow) >= 0) then
+    FActiveFloatingWindow.BringWindowToTop;
+end;
+
+procedure TMainForm.HandleScreenActiveControlChanged(Sender: TObject; LastControl: TControl);
+var
+  Cur: TWinControl;
+begin
+  if (csDestroying in ComponentState) or (Screen = nil) then
+    Exit;
+  Cur := Screen.ActiveControl;
+  while Cur <> nil do
+  begin
+    if Cur is TInternalFloatingWindow then
+    begin
+      if FActiveFloatingWindow <> TInternalFloatingWindow(Cur) then
+        ActivateFloatingWindow(TInternalFloatingWindow(Cur));
+      Exit;
+    end;
+    Cur := Cur.Parent;
+  end;
+end;
+
+procedure TMainForm.HandleFloatingActivate(Sender: TObject);
+begin
+  if Sender is TInternalFloatingWindow then
+    ActivateFloatingWindow(TInternalFloatingWindow(Sender));
+end;
+
+procedure TMainForm.DetachTabToFloatingWindow(const ATab: TTabSheet);
+var
+  I: Integer;
+  TargetFrame: TFrame;
+  Title: string;
+  FloatWin: TInternalFloatingWindow;
+  HostParent: TWinControl;
+begin
+  if (csDestroying in ComponentState) or (ATab = nil) or (FindEditorTabIndex(ATab) < 0) then
+    Exit;
+
+  TargetFrame := nil;
+  for I := 0 to ATab.ControlCount - 1 do
+  begin
+    if ATab.Controls[I] is TFrame then
+    begin
+      TargetFrame := TFrame(ATab.Controls[I]);
+      Break;
+    end;
+  end;
+  if TargetFrame = nil then
+    Exit;
+
+  if FFloatingForms = nil then
+    FFloatingForms := TList.Create;
+
+  Title := Trim(StripEditorTabCloseSuffix(ATab.Caption));
+  if Title = '' then
+    Title := 'Editor';
+
+  HostParent := pnlWorkspaceHost;
+  if HostParent = nil then
+    HostParent := pnlMain;
+
+  FloatWin := TInternalFloatingWindow.CreateInternal(Self, HostParent, Title, TargetFrame, FFloatingForms.Count);
+  FloatWin.OnActivateRequest := @HandleFloatingActivate;
+  FloatWin.OnReattachRequest := @HandleFloatingReattach;
+  FloatWin.OnCloseRequest := @HandleFloatingCloseRequest;
+  FFloatingForms.Add(FloatWin);
+
+  ATab.Free;
+  UpdateWorkspaceHostVisibility;
+  ActivateFloatingWindow(FloatWin);
+end;
+
+procedure TMainForm.HandleFloatingReattach(Sender: TObject);
+begin
+  if Sender is TInternalFloatingWindow then
+    Forms.Application.QueueAsyncCall(@HandleDeferredReattach, PtrInt(Sender));
+end;
+
+procedure TMainForm.HandleDeferredReattach(Data: PtrInt);
+var
+  FloatWin: TInternalFloatingWindow;
+  Tab: TTabSheet;
+  Frame: TFrame;
+begin
+  if csDestroying in ComponentState then
+    Exit;
+  FloatWin := TInternalFloatingWindow(Data);
+  if (FFloatingForms = nil) or (FFloatingForms.IndexOf(FloatWin) < 0) then
+    Exit;
+
+  FFloatingForms.Remove(FloatWin);
+  if FActiveFloatingWindow = FloatWin then
+    FActiveFloatingWindow := nil;
+
+  Frame := FloatWin.ContentFrame;
+  FloatWin.ContentFrame := nil;
+  if Frame <> nil then
+  begin
+    Tab := TTabSheet.Create(pgEditors);
+    Tab.PageControl := pgEditors;
+    SetTabSheetTitle(Tab, FloatWin.OriginalTitle);
+    if Frame.Owner <> nil then
+      Frame.Owner.RemoveComponent(Frame);
+    Tab.InsertComponent(Frame);
+    Frame.Parent := Tab;
+    Frame.Align := alClient;
+    Frame.Visible := True;
+    pgEditors.ActivePage := Tab;
+  end;
+  FloatWin.OnActivateRequest := nil;
+  FloatWin.OnReattachRequest := nil;
+  FloatWin.OnCloseRequest := nil;
+  FloatWin.Free;
+
+  if (FActiveFloatingWindow = nil) and (FFloatingForms.Count > 0) then
+    ActivateFloatingWindow(TInternalFloatingWindow(FFloatingForms[FFloatingForms.Count - 1]));
+  UpdateWorkspaceHostVisibility;
+end;
+
+procedure TMainForm.HandleFloatingCloseRequest(Sender: TObject);
+var
+  FloatWin: TInternalFloatingWindow;
+begin
+  if (csDestroying in ComponentState) or (not (Sender is TInternalFloatingWindow)) then
+    Exit;
+  FloatWin := TInternalFloatingWindow(Sender);
+  if (FFloatingForms = nil) or (FFloatingForms.IndexOf(FloatWin) < 0) then
+    Exit;
+  if (FloatWin.ContentFrame <> nil) and (not CanCloseEditorFrame(FloatWin.ContentFrame, nil)) then
+    Exit;
+
+  FFloatingForms.Remove(FloatWin);
+  if FActiveFloatingWindow = FloatWin then
+    FActiveFloatingWindow := nil;
+  FloatWin.OnActivateRequest := nil;
+  FloatWin.OnReattachRequest := nil;
+  FloatWin.OnCloseRequest := nil;
+  Forms.Application.QueueAsyncCall(@HandleDeferredFreeFloating, PtrInt(FloatWin));
+end;
+
+procedure TMainForm.HandleDeferredFreeFloating(Data: PtrInt);
+var
+  FloatWin: TInternalFloatingWindow;
+begin
+  if csDestroying in ComponentState then
+    Exit;
+  FloatWin := TInternalFloatingWindow(Data);
+  FloatWin.Free;
+  if (FActiveFloatingWindow = nil) and (FFloatingForms <> nil) and (FFloatingForms.Count > 0) then
+    ActivateFloatingWindow(TInternalFloatingWindow(FFloatingForms[FFloatingForms.Count - 1]));
+  UpdateWorkspaceHostVisibility;
+  TrimProcessMemoryUsage;
+end;
+
+procedure TMainForm.miTabDetachClick(Sender: TObject);
+begin
+  if (FPopupTab <> nil) and (FindEditorTabIndex(FPopupTab) >= 0) then
+    DetachTabToFloatingWindow(FPopupTab);
+  FPopupTab := nil;
+end;
+
+procedure TMainForm.miToolFloatingWindowsClick(Sender: TObject);
+begin
+  FFloatingWindowsMode := not FFloatingWindowsMode;
+  if miToolFloatingWindows <> nil then
+    miToolFloatingWindows.Checked := FFloatingWindowsMode;
+  if FFloatingWindowsMode then
+    StatusBar1.SimpleText := 'Modo Janelas Flutuantes ativado: novas abas abrirão em janelas internas estilo IBExpert.'
+  else
+    StatusBar1.SimpleText := 'Modo Abas Acopladas ativado: novas abas abrirão na barra de abas.';
+end;
+
+procedure TMainForm.btnCloseAllTabsClick(Sender: TObject);
+begin
+  CloseAllEditorTabs;
+end;
+
+procedure TMainForm.miTabCloseOneClick(Sender: TObject);
+begin
+  if (FPopupTab <> nil) and (FindEditorTabIndex(FPopupTab) >= 0) then
+    CloseEditorTab(FPopupTab);
+  FPopupTab := nil;
+end;
+
+procedure TMainForm.miTabCloseOthersClick(Sender: TObject);
+begin
+  if (FPopupTab <> nil) and (FindEditorTabIndex(FPopupTab) >= 0) then
+    CloseOtherEditorTabs(FPopupTab);
+  FPopupTab := nil;
 end;
 
 procedure TMainForm.HandleDeferredCloseTab(Data: PtrInt);
@@ -2973,6 +3744,19 @@ var
 {$ENDIF}
 begin
   {$IFDEF WINDOWS}
+  if Button = mbRight then
+  begin
+    TabIdx := pgEditors.IndexOfTabAt(X, Y);
+    if (TabIdx >= 0) and (TabIdx < pgEditors.PageCount) and (pmEditorTabs <> nil) then
+    begin
+      FPopupTab := pgEditors.Pages[TabIdx];
+      pgEditors.ActivePageIndex := TabIdx;
+      miTabCloseOne.Enabled := True;
+      miTabCloseOthers.Enabled := pgEditors.PageCount > 1;
+      pmEditorTabs.PopUp(Mouse.CursorPos.X, Mouse.CursorPos.Y);
+    end;
+    Exit;
+  end;
   if not (Button in [mbLeft, mbMiddle]) then
     Exit;
   TabIdx := pgEditors.IndexOfTabAt(X, Y);
@@ -3018,15 +3802,11 @@ begin
   if Data = nil then
     Exit;
 
-  if Data.Kind = enkConnection then
+  if IsNodeDatabaseSelectable(Data) then
   begin
-    if (Data.Profile <> nil) and (Data.Profile.DatabaseType = dtPostgreSQL) and
-       (Trim(Data.Profile.Database) = '') then
-      Exit;
-    OpenNewEditorTab(Data.Profile.Id, Data.Profile.Name);
+    ToggleActiveDatabase(Data.Profile);
+    Exit;
   end
-  else if Data.Kind = enkDatabase then
-    OpenNewEditorTab(Data.Profile.Id, Data.Profile.Name, Data.Profile)
   else if Data.Kind = enkObject then
   begin
     case Data.Category of
@@ -3050,6 +3830,7 @@ procedure TMainForm.tvConnectionsMouseDown(Sender: TObject; Button: TMouseButton
   Shift: TShiftState; X, Y: Integer);
 var
   HitNode: TTreeNode;
+  HitTests: THitTests;
 begin
   HitNode := tvConnections.GetNodeAt(X, Y);
   if Button = mbRight then
@@ -3059,10 +3840,18 @@ begin
     Exit;
   end;
 
+  HitTests := tvConnections.GetHitTestInfoAt(X, Y);
   if (Button = mbLeft) and (not (ssDouble in Shift)) and (HitNode <> nil) and (HitNode.Data <> nil) then
   begin
+    if (htOnStateIcon in HitTests) and IsNodeDatabaseSelectable(TExplorerNodeData(HitNode.Data)) then
+    begin
+      tvConnections.Selected := HitNode;
+      ToggleActiveDatabase(TExplorerNodeData(HitNode.Data).Profile);
+      Exit;
+    end;
+
     if (TExplorerNodeData(HitNode.Data).Kind = enkConnection) and
-       (not (htOnButton in tvConnections.GetHitTestInfoAt(X, Y))) then
+       (not (htOnButton in HitTests)) then
     begin
       tvConnections.Selected := HitNode;
       tvConnections.BeginDrag(False, 6);
@@ -3185,7 +3974,19 @@ end;
 
 procedure TMainForm.tvConnectionsKeyDown(Sender: TObject; var Key: Word;
   Shift: TShiftState);
+var
+  Data: TExplorerNodeData;
 begin
+  if (Key = VK_SPACE) and (edtTreeFilter <> nil) and (edtTreeFilter.Text = '') then
+  begin
+    Data := SelectedNodeData;
+    if IsNodeDatabaseSelectable(Data) then
+    begin
+      Key := 0;
+      ToggleActiveDatabase(Data.Profile);
+      Exit;
+    end;
+  end;
   if (ssAlt in Shift) and (Key = VK_UP) then
   begin
     Key := 0;
@@ -3195,6 +3996,105 @@ begin
   begin
     Key := 0;
     MoveSelectedConnection(1);
+  end
+  else if (Key = VK_ESCAPE) and (edtTreeFilter <> nil) and (edtTreeFilter.Text <> '') then
+  begin
+    Key := 0;
+    edtTreeFilter.Text := '';
+  end
+  else if (Key = VK_BACK) and (edtTreeFilter <> nil) and (edtTreeFilter.Text <> '') then
+  begin
+    Key := 0;
+    edtTreeFilter.Text := Copy(edtTreeFilter.Text, 1, Length(edtTreeFilter.Text) - 1);
+    if edtTreeFilter.CanFocus then
+    begin
+      edtTreeFilter.SetFocus;
+      edtTreeFilter.SelStart := Length(edtTreeFilter.Text);
+      edtTreeFilter.SelLength := 0;
+    end;
+  end;
+end;
+
+procedure TMainForm.tvConnectionsKeyPress(Sender: TObject; var Key: Char);
+begin
+  if (edtTreeFilter = nil) or (not edtTreeFilter.Visible) then
+    Exit;
+  if (Ord(Key) >= 32) and (Key <> #127) and ((Key <> ' ') or (edtTreeFilter.Text <> '')) then
+  begin
+    edtTreeFilter.Text := edtTreeFilter.Text + Key;
+    if edtTreeFilter.CanFocus then
+    begin
+      edtTreeFilter.SetFocus;
+      edtTreeFilter.SelStart := Length(edtTreeFilter.Text);
+      edtTreeFilter.SelLength := 0;
+    end;
+    Key := #0;
+  end;
+end;
+
+procedure TMainForm.edtTreeFilterKeyDown(Sender: TObject; var Key: Word;
+  Shift: TShiftState);
+var
+  Node, FirstMatch: TTreeNode;
+  Data: TExplorerNodeData;
+begin
+  if Key = VK_ESCAPE then
+  begin
+    Key := 0;
+    if edtTreeFilter.Text <> '' then
+      edtTreeFilter.Text := ''
+    else if tvConnections.CanFocus then
+      tvConnections.SetFocus;
+    Exit;
+  end;
+
+  if (Key = VK_DOWN) or (Key = VK_RETURN) then
+  begin
+    FirstMatch := nil;
+    Node := tvConnections.Items.GetFirstNode;
+    while Node <> nil do
+    begin
+      if Node.Visible and (Node.Data <> nil) then
+      begin
+        Data := TExplorerNodeData(Node.Data);
+        if Data.Kind = enkObject then
+        begin
+          FirstMatch := Node;
+          Break;
+        end
+        else if FirstMatch = nil then
+          FirstMatch := Node;
+      end;
+      Node := Node.GetNext;
+    end;
+
+    if (tvConnections.Selected = nil) or (not tvConnections.Selected.Visible) or
+       ((FirstMatch <> nil) and (TExplorerNodeData(FirstMatch.Data).Kind = enkObject) and
+        (tvConnections.Selected.Data <> nil) and (TExplorerNodeData(tvConnections.Selected.Data).Kind <> enkObject)) then
+    begin
+      if FirstMatch <> nil then
+      begin
+        tvConnections.Selected := FirstMatch;
+        FirstMatch.MakeVisible;
+      end;
+    end;
+
+    if Key = VK_DOWN then
+    begin
+      Key := 0;
+      if tvConnections.CanFocus then
+        tvConnections.SetFocus;
+    end
+    else if Key = VK_RETURN then
+    begin
+      Key := 0;
+      if (tvConnections.Selected <> nil) and tvConnections.Selected.Visible then
+      begin
+        if tvConnections.CanFocus then
+          tvConnections.SetFocus;
+        tvConnectionsDblClick(tvConnections);
+      end;
+    end;
   end;
 end;
 
@@ -3223,6 +4123,18 @@ begin
   if Profile <> nil then
     Summary := GetProfileSessionSummary(Profile.Id);
 
+  if miToggleActiveDb <> nil then
+  begin
+    miToggleActiveDb.Visible := IsNodeDatabaseSelectable(Data);
+    if miToggleActiveDb.Visible then
+    begin
+      if IsProfileActive(Data.Profile) then
+        miToggleActiveDb.Caption := 'Desmarcar Banco Ativo'
+      else
+        miToggleActiveDb.Caption := 'Selecionar Banco Ativo (Padrão)';
+    end;
+  end;
+
   miOpenSqlTab.Enabled := HasConn;
   miScriptExec.Enabled := HasConn;
   miMonitorDb.Enabled := HasConn;
@@ -3245,7 +4157,11 @@ begin
 
   miViewObjectDDL.Visible := IsObj and (Data.Category in [sokTables, sokViews, sokProcedures, sokTriggers, sokGenerators, sokExceptions]);
   miViewObjectData.Visible := IsObj and (Data.Category in [sokTables, sokViews]);
-  miNewObject.Visible := (IsCat or IsObj) and (Data.Category in [sokViews, sokProcedures, sokTriggers, sokGenerators, sokExceptions]);
+  miNewObject.Visible := (IsCat or IsObj) and (Data.Category in [sokTables, sokViews, sokProcedures, sokTriggers, sokGenerators, sokExceptions]);
+  if (IsCat or IsObj) and (Data.Category = sokTables) then
+    miNewObject.Caption := 'Nova Tabela...'
+  else
+    miNewObject.Caption := 'Novo Objeto...';
   miRefreshCategory.Visible := IsCat or IsObj;
   miDropObject.Visible := IsObj and (Data.Category in [sokTables, sokViews, sokProcedures, sokTriggers, sokGenerators, sokExceptions]) and
     not ((Data.Profile <> nil) and (Data.Profile.DatabaseType = dtPostgreSQL) and (Data.Category = sokTriggers));
@@ -3397,12 +4313,36 @@ end;
 procedure TMainForm.miNewObjectClick(Sender: TObject);
 var
   Data: TExplorerNodeData;
-  NewName, Msg: string;
-  WasDropped: Boolean;
+  NewName, Msg, CreatedTableName: string;
+  WasDropped, OpenAfterCreate, CreatedGen, CreatedTrig: Boolean;
 begin
   Data := SelectedNodeData;
   if (Data = nil) or (Data.Profile = nil) or not (Data.Kind in [enkCategory, enkObject]) then
     Exit;
+
+  if Data.Category = sokTables then
+  begin
+    if TNewTableForm.Execute(
+         Data.Profile,
+         FManageTableStructure,
+         CreatedTableName,
+         OpenAfterCreate,
+         CreatedGen,
+         CreatedTrig,
+         @HandleOpenTableSqlScript
+       ) then
+    begin
+      ReloadCategoryForProfile(Data.Profile.Id, sokTables);
+      if CreatedGen then
+        ReloadCategoryForProfile(Data.Profile.Id, sokGenerators);
+      if CreatedTrig then
+        ReloadCategoryForProfile(Data.Profile.Id, sokTriggers);
+      StatusBar1.SimpleText := Format('Tabela "%s" criada com sucesso.', [CreatedTableName]);
+      if OpenAfterCreate then
+        OpenTableEditorTab(Data.Profile, CreatedTableName);
+    end;
+    Exit;
+  end;
 
   if Data.Category = sokGenerators then
   begin
@@ -3953,6 +4893,8 @@ var
   LblTitle, LblSub: TLabel;
   Ico: TIcon;
 begin
+  InstallGlobalModernTheme;
+  ApplyModernTheme(Self);
   Color := $00F0F3F7;
   pnlLeft.Color := $00F7F9FC;
   pnlMain.Color := $00F0F3F7;
@@ -3967,6 +4909,9 @@ begin
   if FExplorerImages = nil then
     FExplorerImages := CreateExplorerTreeImageList(Self);
   tvConnections.Images := FExplorerImages;
+  if FExplorerStateImages = nil then
+    FExplorerStateImages := CreateExplorerStateImageList(Self);
+  tvConnections.StateImages := FExplorerStateImages;
   tvConnections.OnGetImageIndex := @tvConnectionsGetImageIndex;
   tvConnections.OnGetSelectedIndex := @tvConnectionsGetImageIndex;
   tvConnections.OnCustomDrawItem := @tvConnectionsCustomDrawItem;
@@ -4035,7 +4980,7 @@ begin
       else
         Node.ImageIndex := IMG_FOLDER_CLOSED;
     enkConnection, enkDatabase:
-      if Data.Loaded then
+      if Data.Loaded or IsProfileActive(Data.Profile) then
         Node.ImageIndex := IMG_DB_ACTIVE
       else
         Node.ImageIndex := IMG_DB_IDLE;
@@ -4083,7 +5028,12 @@ begin
   else if Data.Kind in [enkConnection, enkDatabase] then
   begin
     Sender.Canvas.Font.Style := [fsBold];
-    if (Data.Profile <> nil) and (Data.Profile.EnvironmentTextColor <> 0) then
+    if IsNodeDatabaseSelectable(Data) and IsProfileActive(Data.Profile) then
+    begin
+      Sender.Canvas.Font.Color := RGBToColor(14, 116, 48);
+      Sender.Canvas.Brush.Color := RGBToColor(220, 247, 226);
+    end
+    else if (Data.Profile <> nil) and (Data.Profile.EnvironmentTextColor <> 0) then
       Sender.Canvas.Font.Color := TColor(Data.Profile.EnvironmentTextColor)
     else
       Sender.Canvas.Font.Color := clWindowText;
@@ -4102,7 +5052,8 @@ var
   FullText, MainPart, SuffixPart: string;
   SplitPos, TextY: Integer;
   R: TRect;
-  MainColor, SuffixColor: TColor;
+  MainColor, SuffixColor, BgColor: TColor;
+  IsActiveDb: Boolean;
 begin
   if (Stage <> cdPostPaint) or (Node = nil) or (Node.Data = nil) or (cdsSelected in State) then
     Exit;
@@ -4111,29 +5062,46 @@ begin
   if not (Data.Kind in [enkFolder, enkCategory, enkConnection, enkDatabase]) then
     Exit;
 
+  IsActiveDb := IsNodeDatabaseSelectable(Data) and IsProfileActive(Data.Profile);
   FullText := Node.Text;
   SplitPos := Pos(' (', FullText);
   if SplitPos <= 0 then
     SplitPos := Pos(' [', FullText);
-  if SplitPos <= 1 then
+  if (SplitPos <= 1) and (not IsActiveDb) then
     Exit;
 
-  MainPart := Copy(FullText, 1, SplitPos - 1);
-  SuffixPart := Copy(FullText, SplitPos, MaxInt);
+  if SplitPos > 1 then
+  begin
+    MainPart := Copy(FullText, 1, SplitPos - 1);
+    SuffixPart := Copy(FullText, SplitPos, MaxInt);
+  end
+  else
+  begin
+    MainPart := FullText;
+    SuffixPart := '';
+  end;
 
+  BgColor := TTreeView(Sender).BackgroundColor;
   MainColor := clWindowText;
-  if (Data.Kind in [enkConnection, enkDatabase]) and
+  if IsActiveDb then
+  begin
+    BgColor := RGBToColor(220, 247, 226);
+    MainColor := RGBToColor(14, 116, 48);
+  end
+  else if (Data.Kind in [enkConnection, enkDatabase]) and
      (Data.Profile <> nil) and (Data.Profile.EnvironmentTextColor <> 0) then
     MainColor := TColor(Data.Profile.EnvironmentTextColor);
 
-  if (Length(SuffixPart) >= 2) and (SuffixPart[2] = '(') then
+  if IsActiveDb then
+    SuffixColor := RGBToColor(21, 128, 61)
+  else if (Length(SuffixPart) >= 2) and (SuffixPart[2] = '(') then
     SuffixColor := $00CC4400
   else
     SuffixColor := $008C6E52;
 
   R := Node.DisplayRect(True);
   Sender.Canvas.Brush.Style := bsSolid;
-  Sender.Canvas.Brush.Color := TTreeView(Sender).BackgroundColor;
+  Sender.Canvas.Brush.Color := BgColor;
   Sender.Canvas.FillRect(R);
 
   TextY := R.Top + (R.Bottom - R.Top - Sender.Canvas.TextHeight(MainPart)) div 2;
@@ -4142,9 +5110,218 @@ begin
   Sender.Canvas.Font.Color := MainColor;
   Sender.Canvas.TextOut(R.Left + 2, TextY, MainPart);
 
-  Sender.Canvas.Font.Style := [];
-  Sender.Canvas.Font.Color := SuffixColor;
-  Sender.Canvas.TextOut(R.Left + 2 + Sender.Canvas.TextWidth(MainPart), TextY, SuffixPart);
+  if SuffixPart <> '' then
+  begin
+    Sender.Canvas.Font.Style := [];
+    Sender.Canvas.Font.Color := SuffixColor;
+    Sender.Canvas.TextOut(R.Left + 2 + Sender.Canvas.TextWidth(MainPart), TextY, SuffixPart);
+  end;
+end;
+
+function TMainForm.IsNodeDatabaseSelectable(const AData: TExplorerNodeData): Boolean;
+begin
+  Result := False;
+  if (AData = nil) or (AData.Profile = nil) then
+    Exit;
+  if AData.Kind = enkDatabase then
+    Result := True
+  else if AData.Kind = enkConnection then
+    Result := not ((AData.Profile.DatabaseType = dtPostgreSQL) and (Trim(AData.Profile.Database) = ''));
+end;
+
+function TMainForm.IsProfileActive(const AProfile: TConnectionProfile): Boolean;
+begin
+  Result := (AProfile <> nil) and (FActiveDatabaseProfileId <> '') and
+            SameText(AProfile.Id, FActiveDatabaseProfileId);
+end;
+
+function TMainForm.ActiveDatabaseProfile: TConnectionProfile;
+begin
+  if FActiveDatabaseProfileId = '' then
+    Result := nil
+  else
+    Result := ResolveProfileById(FActiveDatabaseProfileId);
+end;
+
+procedure TMainForm.UpdateActiveDatabaseVisuals;
+var
+  Node: TTreeNode;
+  Data: TExplorerNodeData;
+  ActiveProf: TConnectionProfile;
+begin
+  if tvConnections = nil then
+    Exit;
+
+  Node := tvConnections.Items.GetFirstNode;
+  while Node <> nil do
+  begin
+    if Node.Data <> nil then
+    begin
+      Data := TExplorerNodeData(Node.Data);
+      if IsNodeDatabaseSelectable(Data) then
+      begin
+        if IsProfileActive(Data.Profile) then
+          Node.StateIndex := STATE_CHECKED
+        else
+          Node.StateIndex := STATE_UNCHECKED;
+      end
+      else
+        Node.StateIndex := -1;
+    end
+    else
+      Node.StateIndex := -1;
+    Node := Node.GetNext;
+  end;
+
+  ActiveProf := ActiveDatabaseProfile;
+  if ActiveProf <> nil then
+  begin
+    if btnNewTab <> nil then
+    begin
+      btnNewTab.Hint := Format('Abrir nova aba SQL para %s', [ActiveProf.Name]);
+      btnNewTab.ShowHint := True;
+    end;
+    if edtTreeFilter <> nil then
+      edtTreeFilter.TextHint := Format('Pesquisar apenas em %s...', [ActiveProf.Name]);
+  end
+  else
+  begin
+    if btnNewTab <> nil then
+      btnNewTab.Hint := 'Abrir nova aba SQL';
+    if edtTreeFilter <> nil then
+      edtTreeFilter.TextHint := 'Filtrar conexões, tabelas, views...';
+  end;
+
+  tvConnections.Invalidate;
+end;
+
+procedure TMainForm.EnsureActiveDatabaseLoaded(const AProfileId: string);
+var
+  Node, DbNode, CatNode: TTreeNode;
+  Data, DbData, CatData: TExplorerNodeData;
+  Cat: TSchemaObjectKind;
+  Objects: TStringList;
+  I: Integer;
+begin
+  if (AProfileId = '') or (tvConnections = nil) or (FBrowseSchema = nil) then
+    Exit;
+
+  DbNode := nil;
+  DbData := nil;
+  Node := tvConnections.Items.GetFirstNode;
+  while Node <> nil do
+  begin
+    if Node.Data <> nil then
+    begin
+      Data := TExplorerNodeData(Node.Data);
+      if IsNodeDatabaseSelectable(Data) and SameText(Data.Profile.Id, AProfileId) then
+      begin
+        DbNode := Node;
+        DbData := Data;
+        Break;
+      end;
+    end;
+    Node := Node.GetNext;
+  end;
+
+  if (DbNode = nil) or (DbData = nil) or (DbData.Profile = nil) then
+    Exit;
+
+  Screen.Cursor := crHourGlass;
+  tvConnections.Items.BeginUpdate;
+  try
+    if not DbData.Loaded then
+    begin
+      DbNode.DeleteChildren;
+      for Cat := Low(TSchemaObjectKind) to High(TSchemaObjectKind) do
+      begin
+        if (Cat = sokExceptions) and (DbData.Profile.DatabaseType <> dtFirebird) then
+          Continue;
+        CatNode := tvConnections.Items.AddChildObject(
+          DbNode,
+          SchemaObjectKindToStr(Cat),
+          CreateNodeData(enkCategory, DbData.Profile, Cat)
+        );
+        CatNode.HasChildren := True;
+      end;
+      DbData.Loaded := True;
+    end;
+
+    CatNode := DbNode.GetFirstChild;
+    while CatNode <> nil do
+    begin
+      if CatNode.Data <> nil then
+      begin
+        CatData := TExplorerNodeData(CatNode.Data);
+        if (CatData.Kind = enkCategory) and (not CatData.Loaded) then
+        begin
+          try
+            Objects := FBrowseSchema.ListObjects(CatData.Profile, CatData.Category);
+            try
+              CatNode.DeleteChildren;
+              for I := 0 to Objects.Count - 1 do
+              begin
+                tvConnections.Items.AddChildObject(
+                  CatNode,
+                  FormatExplorerObjectCaption(Objects[I], Objects.Objects[I]),
+                  CreateNodeData(enkObject, CatData.Profile, CatData.Category, Objects[I])
+                );
+              end;
+              CatNode.Text := Format('%s (%d)', [SchemaObjectKindToStr(CatData.Category), Objects.Count]);
+              CatData.TotalCount := Objects.Count;
+              CatData.Loaded := True;
+            finally
+              Objects.Free;
+            end;
+          except
+            on E: Exception do
+            begin
+              StatusBar1.SimpleText := Format('Aviso ao carregar %s: %s', [SchemaObjectKindToStr(CatData.Category), E.Message]);
+              Break;
+            end;
+          end;
+        end;
+      end;
+      CatNode := CatNode.GetNextSibling;
+    end;
+  finally
+    tvConnections.Items.EndUpdate;
+    Screen.Cursor := crDefault;
+  end;
+end;
+
+procedure TMainForm.ToggleActiveDatabase(const AProfile: TConnectionProfile);
+var
+  ActiveProf: TConnectionProfile;
+begin
+  if AProfile = nil then
+    FActiveDatabaseProfileId := ''
+  else if SameText(FActiveDatabaseProfileId, AProfile.Id) then
+    FActiveDatabaseProfileId := ''
+  else
+    FActiveDatabaseProfileId := AProfile.Id;
+
+  if FActiveDatabaseProfileId <> '' then
+    EnsureActiveDatabaseLoaded(FActiveDatabaseProfileId);
+
+  UpdateActiveDatabaseVisuals;
+  if (edtTreeFilter <> nil) and (Trim(edtTreeFilter.Text) <> '') then
+    ApplyTreeFilter;
+
+  ActiveProf := ActiveDatabaseProfile;
+  if ActiveProf <> nil then
+    StatusBar1.SimpleText := Format('Banco ativo: %s (SQL e pesquisa usarão apenas este banco)', [ActiveProf.Name])
+  else
+    StatusBar1.SimpleText := 'Nenhum banco ativo fixado.';
+end;
+
+procedure TMainForm.miToggleActiveDbClick(Sender: TObject);
+var
+  Data: TExplorerNodeData;
+begin
+  Data := SelectedNodeData;
+  if IsNodeDatabaseSelectable(Data) then
+    ToggleActiveDatabase(Data.Profile);
 end;
 
 procedure TMainForm.miToolMetadataSearchClick(Sender: TObject);
@@ -4152,7 +5329,9 @@ var
   Profile: TConnectionProfile;
   InitialId: string;
 begin
-  Profile := SelectedProfile;
+  Profile := ActiveDatabaseProfile;
+  if Profile = nil then
+    Profile := SelectedProfile;
   if Profile <> nil then
     InitialId := Profile.Id
   else
@@ -4399,6 +5578,421 @@ begin
       'DDL: ' + AOperationTitle,
       ''
     );
+end;
+
+{ TInternalFloatingWindow }
+
+constructor TInternalFloatingWindow.CreateInternal(
+  AOwner: TComponent;
+  AParentHost: TWinControl;
+  const ATitle: string;
+  const AFrame: TFrame;
+  const ACascadeIndex: Integer
+);
+var
+  HostW, HostH, W, H, Offset, L, T: Integer;
+begin
+  inherited Create(AOwner);
+  FOriginalTitle := ATitle;
+  FContentFrame := AFrame;
+  Parent := AParentHost;
+  BevelOuter := bvNone;
+  BorderWidth := 4;
+  DoubleBuffered := True;
+  ControlStyle := ControlStyle - [csSetCaption];
+
+  HostW := 800;
+  HostH := 560;
+  if AParentHost <> nil then
+  begin
+    if AParentHost.ClientWidth > 0 then
+      HostW := AParentHost.ClientWidth;
+    if AParentHost.ClientHeight > 0 then
+      HostH := AParentHost.ClientHeight;
+  end;
+
+  W := Min(Max(620, HostW - 60), Max(340, HostW - 20));
+  H := Min(Max(460, HostH - 50), Max(240, HostH - 20));
+  Offset := (ACascadeIndex mod 7) * 28;
+  L := Min(12 + Offset, Max(4, HostW - W - 8));
+  T := Min(12 + Offset, Max(4, HostH - H - 8));
+  SetBounds(L, T, W, H);
+
+  pnlTitleBar := TPanel.Create(Self);
+  pnlTitleBar.Parent := Self;
+  pnlTitleBar.Align := alTop;
+  pnlTitleBar.Height := 28;
+  pnlTitleBar.BevelOuter := bvNone;
+  pnlTitleBar.Color := $003B2A1E;
+  pnlTitleBar.OnMouseDown := @TitleBarMouseDown;
+  pnlTitleBar.OnMouseMove := @TitleBarMouseMove;
+  pnlTitleBar.OnMouseUp := @TitleBarMouseUp;
+  pnlTitleBar.OnDblClick := @TitleBarDblClick;
+
+  btnCloseWin := TSpeedButton.Create(Self);
+  btnCloseWin.Parent := pnlTitleBar;
+  btnCloseWin.Align := alRight;
+  btnCloseWin.Width := 28;
+  btnCloseWin.Flat := True;
+  btnCloseWin.ShowHint := True;
+  btnCloseWin.Hint := 'Fechar janela';
+  btnCloseWin.Caption := '×';
+  btnCloseWin.Font.Style := [fsBold];
+  btnCloseWin.Font.Color := clWhite;
+  btnCloseWin.OnClick := @btnCloseWinClick;
+
+  btnDockBack := TSpeedButton.Create(Self);
+  btnDockBack.Parent := pnlTitleBar;
+  btnDockBack.Align := alRight;
+  btnDockBack.Width := 38;
+  btnDockBack.Flat := True;
+  btnDockBack.ShowHint := True;
+  btnDockBack.Hint := 'Reacoplar na barra de abas';
+  btnDockBack.Caption := 'Aba';
+  btnDockBack.Font.Color := clWhite;
+  btnDockBack.OnClick := @btnDockBackClick;
+
+  btnMaximize := TSpeedButton.Create(Self);
+  btnMaximize.Parent := pnlTitleBar;
+  btnMaximize.Align := alRight;
+  btnMaximize.Width := 26;
+  btnMaximize.Flat := True;
+  btnMaximize.ShowHint := True;
+  btnMaximize.Hint := 'Maximizar / Restaurar';
+  btnMaximize.Caption := '□';
+  btnMaximize.Font.Color := clWhite;
+  btnMaximize.OnClick := @btnMaximizeClick;
+
+  btnMinimize := TSpeedButton.Create(Self);
+  btnMinimize.Parent := pnlTitleBar;
+  btnMinimize.Align := alRight;
+  btnMinimize.Width := 26;
+  btnMinimize.Flat := True;
+  btnMinimize.ShowHint := True;
+  btnMinimize.Hint := 'Minimizar';
+  btnMinimize.Caption := '_';
+  btnMinimize.Font.Color := clWhite;
+  btnMinimize.OnClick := @btnMinimizeClick;
+
+  lblTitle := TLabel.Create(Self);
+  lblTitle.Parent := pnlTitleBar;
+  lblTitle.Align := alClient;
+  lblTitle.Layout := tlCenter;
+  lblTitle.BorderSpacing.Left := 8;
+  lblTitle.ShowAccelChar := False;
+  lblTitle.Caption := ATitle;
+  lblTitle.Font.Style := [fsBold];
+  lblTitle.Font.Color := clWhite;
+  lblTitle.OnMouseDown := @TitleBarMouseDown;
+  lblTitle.OnMouseMove := @TitleBarMouseMove;
+  lblTitle.OnMouseUp := @TitleBarMouseUp;
+  lblTitle.OnDblClick := @TitleBarDblClick;
+
+  if FContentFrame <> nil then
+  begin
+    if FContentFrame.Owner <> nil then
+      FContentFrame.Owner.RemoveComponent(FContentFrame);
+    Self.InsertComponent(FContentFrame);
+    FContentFrame.Parent := Self;
+    FContentFrame.Align := alClient;
+    FContentFrame.Visible := True;
+  end;
+
+  SetActiveVisual(True);
+end;
+
+procedure TInternalFloatingWindow.CreateWnd;
+begin
+  inherited CreateWnd;
+  {$IFDEF WINDOWS}
+  if HandleAllocated then
+    LCLIntf.SetWindowPos(Handle, HWND_TOP, 0, 0, 0, 0,
+      SWP_NOACTIVATE or SWP_NOMOVE or SWP_NOSIZE);
+  {$ENDIF}
+end;
+
+procedure TInternalFloatingWindow.BringWindowToTop;
+begin
+  HandleNeeded;
+  BringToFront;
+  {$IFDEF WINDOWS}
+  if HandleAllocated then
+    LCLIntf.SetWindowPos(Handle, HWND_TOP, 0, 0, 0, 0,
+      SWP_NOACTIVATE or SWP_NOMOVE or SWP_NOSIZE);
+  {$ENDIF}
+end;
+
+procedure TInternalFloatingWindow.Paint;
+begin
+  if FIsActive then
+  begin
+    Canvas.Brush.Color := $003B2A1E;
+    Canvas.Pen.Color := $002C1E14;
+  end
+  else
+  begin
+    Canvas.Brush.Color := $00DDE4EE;
+    Canvas.Pen.Color := $0094A3B8;
+  end;
+  Canvas.FillRect(ClientRect);
+  Canvas.Rectangle(0, 0, Width, Height);
+end;
+
+procedure TInternalFloatingWindow.SetActiveVisual(const AActive: Boolean);
+var
+  TitleTextColor: TColor;
+begin
+  FIsActive := AActive;
+  if FIsActive then
+  begin
+    pnlTitleBar.Color := $003B2A1E;
+    TitleTextColor := clWhite;
+  end
+  else
+  begin
+    pnlTitleBar.Color := $00DCE3EC;
+    TitleTextColor := $00334155;
+  end;
+  lblTitle.Font.Color := TitleTextColor;
+  btnMinimize.Font.Color := TitleTextColor;
+  btnMaximize.Font.Color := TitleTextColor;
+  btnDockBack.Font.Color := TitleTextColor;
+  btnCloseWin.Font.Color := TitleTextColor;
+  Invalidate;
+end;
+
+function TInternalFloatingWindow.HitTestResizeEdge(const X, Y: Integer): TWinResizeEdge;
+const
+  EDGE = 6;
+var
+  NearL, NearR, NearT, NearB: Boolean;
+begin
+  Result := wreNone;
+  if FIsMaximized or FIsMinimized then
+    Exit;
+  NearL := X <= EDGE;
+  NearR := X >= Width - EDGE;
+  NearT := Y <= EDGE;
+  NearB := Y >= Height - EDGE;
+
+  if NearT and NearL then Result := wreTopLeft
+  else if NearT and NearR then Result := wreTopRight
+  else if NearB and NearL then Result := wreBottomLeft
+  else if NearB and NearR then Result := wreBottomRight
+  else if NearL then Result := wreLeft
+  else if NearR then Result := wreRight
+  else if NearT then Result := wreTop
+  else if NearB then Result := wreBottom;
+end;
+
+procedure TInternalFloatingWindow.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+begin
+  inherited MouseDown(Button, Shift, X, Y);
+  if Assigned(FOnActivateRequest) then
+    FOnActivateRequest(Self);
+  if Button = mbLeft then
+  begin
+    FResizeEdge := HitTestResizeEdge(X, Y);
+    if FResizeEdge <> wreNone then
+    begin
+      FDragStartMouse := Mouse.CursorPos;
+      FDragStartBounds := BoundsRect;
+    end;
+  end;
+end;
+
+procedure TInternalFloatingWindow.MouseMove(Shift: TShiftState; X, Y: Integer);
+var
+  CurPos: TPoint;
+  DX, DY, NewL, NewT, NewR, NewB, HostW, HostH: Integer;
+  Edge: TWinResizeEdge;
+begin
+  inherited MouseMove(Shift, X, Y);
+  if FResizeEdge <> wreNone then
+  begin
+    CurPos := Mouse.CursorPos;
+    DX := CurPos.X - FDragStartMouse.X;
+    DY := CurPos.Y - FDragStartMouse.Y;
+    NewL := FDragStartBounds.Left;
+    NewT := FDragStartBounds.Top;
+    NewR := FDragStartBounds.Right;
+    NewB := FDragStartBounds.Bottom;
+
+    HostW := 2000;
+    HostH := 2000;
+    if Parent <> nil then
+    begin
+      HostW := Parent.ClientWidth;
+      HostH := Parent.ClientHeight;
+    end;
+
+    if FResizeEdge in [wreLeft, wreTopLeft, wreBottomLeft] then
+      NewL := Min(NewR - 320, Max(0, FDragStartBounds.Left + DX));
+    if FResizeEdge in [wreRight, wreTopRight, wreBottomRight] then
+      NewR := Max(NewL + 320, Min(HostW, FDragStartBounds.Right + DX));
+    if FResizeEdge in [wreTop, wreTopLeft, wreTopRight] then
+      NewT := Min(NewB - 200, Max(0, FDragStartBounds.Top + DY));
+    if FResizeEdge in [wreBottom, wreBottomLeft, wreBottomRight] then
+      NewB := Max(NewT + 200, Min(HostH, FDragStartBounds.Bottom + DY));
+
+    SetBounds(NewL, NewT, NewR - NewL, NewB - NewT);
+    Exit;
+  end;
+
+  Edge := HitTestResizeEdge(X, Y);
+  case Edge of
+    wreLeft, wreRight: Cursor := crSizeWE;
+    wreTop, wreBottom: Cursor := crSizeNS;
+    wreTopLeft, wreBottomRight: Cursor := crSizeNWSE;
+    wreTopRight, wreBottomLeft: Cursor := crSizeNESW;
+  else
+    Cursor := crDefault;
+  end;
+end;
+
+procedure TInternalFloatingWindow.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+begin
+  inherited MouseUp(Button, Shift, X, Y);
+  FResizeEdge := wreNone;
+end;
+
+procedure TInternalFloatingWindow.TitleBarMouseDown(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X, Y: Integer);
+begin
+  if Assigned(FOnActivateRequest) then
+    FOnActivateRequest(Self);
+  if (Button = mbLeft) and (not FIsMaximized) then
+  begin
+    FDraggingMove := True;
+    FDragStartMouse := Mouse.CursorPos;
+    FDragStartBounds := BoundsRect;
+  end;
+end;
+
+procedure TInternalFloatingWindow.TitleBarMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
+var
+  CurPos: TPoint;
+  NewL, NewT, MaxL, MaxT: Integer;
+begin
+  if not FDraggingMove then
+    Exit;
+  CurPos := Mouse.CursorPos;
+  NewL := FDragStartBounds.Left + (CurPos.X - FDragStartMouse.X);
+  NewT := FDragStartBounds.Top + (CurPos.Y - FDragStartMouse.Y);
+  if Parent <> nil then
+  begin
+    MaxL := Max(0, Parent.ClientWidth - 80);
+    MaxT := Max(0, Parent.ClientHeight - 32);
+    NewL := Max(-Width + 80, Min(MaxL, NewL));
+    NewT := Max(0, Min(MaxT, NewT));
+  end;
+  SetBounds(NewL, NewT, Width, Height);
+end;
+
+procedure TInternalFloatingWindow.TitleBarMouseUp(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X, Y: Integer);
+begin
+  FDraggingMove := False;
+end;
+
+procedure TInternalFloatingWindow.TitleBarDblClick(Sender: TObject);
+begin
+  if FIsMinimized then
+    RestoreFromMinimized
+  else
+    ToggleMaximize;
+end;
+
+procedure TInternalFloatingWindow.ToggleMaximize;
+begin
+  if FIsMinimized then
+    RestoreFromMinimized;
+
+  if not FIsMaximized then
+  begin
+    FRestoreBounds := BoundsRect;
+    Align := alClient;
+    FIsMaximized := True;
+    btnMaximize.Caption := '❐';
+  end
+  else
+  begin
+    Align := alNone;
+    FIsMaximized := False;
+    btnMaximize.Caption := '□';
+    BoundsRect := FRestoreBounds;
+  end;
+end;
+
+procedure TInternalFloatingWindow.ToggleMinimize;
+var
+  HostH: Integer;
+begin
+  if not FIsMinimized then
+  begin
+    if FIsMaximized then
+    begin
+      Align := alNone;
+      FIsMaximized := False;
+      btnMaximize.Caption := '□';
+    end
+    else
+      FRestoreBounds := BoundsRect;
+
+    FIsMinimized := True;
+    if FContentFrame <> nil then
+      FContentFrame.Visible := False;
+    HostH := 560;
+    if (Parent <> nil) and (Parent.ClientHeight > 0) then
+      HostH := Parent.ClientHeight;
+    SetBounds(FRestoreBounds.Left, Max(0, HostH - 40), 240, 36);
+  end
+  else
+    RestoreFromMinimized;
+end;
+
+procedure TInternalFloatingWindow.RestoreFromMinimized;
+begin
+  if not FIsMinimized then
+    Exit;
+  FIsMinimized := False;
+  if FContentFrame <> nil then
+    FContentFrame.Visible := True;
+  BoundsRect := FRestoreBounds;
+end;
+
+function TInternalFloatingWindow.GetHostTitle: string;
+begin
+  Result := lblTitle.Caption;
+end;
+
+procedure TInternalFloatingWindow.SetHostTitle(const ATitle: string);
+begin
+  lblTitle.Caption := ATitle;
+  if Copy(ATitle, Length(ATitle) - Length(' (Executando...)') + 1, Length(' (Executando...)')) <> ' (Executando...)' then
+    FOriginalTitle := ATitle;
+end;
+
+procedure TInternalFloatingWindow.btnMinimizeClick(Sender: TObject);
+begin
+  ToggleMinimize;
+end;
+
+procedure TInternalFloatingWindow.btnMaximizeClick(Sender: TObject);
+begin
+  ToggleMaximize;
+end;
+
+procedure TInternalFloatingWindow.btnDockBackClick(Sender: TObject);
+begin
+  if Assigned(FOnReattachRequest) then
+    FOnReattachRequest(Self);
+end;
+
+procedure TInternalFloatingWindow.btnCloseWinClick(Sender: TObject);
+begin
+  if Assigned(FOnCloseRequest) then
+    FOnCloseRequest(Self);
 end;
 
 end.

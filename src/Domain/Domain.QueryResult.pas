@@ -65,6 +65,7 @@ type
     MemoryMarks: Int64;
     CurrentMemoryBytes: Int64;
     MaxMemoryBytes: Int64;
+    MemoryBuffers: Int64;
     TableStats: TTablePerformanceStatArray;
     constructor Create;
     procedure Clear;
@@ -72,6 +73,8 @@ type
     procedure AddTableStat(const AStat: TTablePerformanceStat);
     function TotalNonIndexedReads: Int64;
     function TotalIndexedReads: Int64;
+    { Formata as estatísticas de DML e performance no padrão textual do IBExpert. }
+    function FormatIBExpertReport: string;
   end;
 
   { Cursor para carregamento sob demanda (paginação estilo IBExpert/DBeaver) }
@@ -230,6 +233,7 @@ begin
   MemoryMarks := 0;
   CurrentMemoryBytes := 0;
   MaxMemoryBytes := 0;
+  MemoryBuffers := 0;
   SetLength(TableStats, 0);
 end;
 
@@ -251,6 +255,7 @@ begin
   MemoryMarks := ASource.MemoryMarks;
   CurrentMemoryBytes := ASource.CurrentMemoryBytes;
   MaxMemoryBytes := ASource.MaxMemoryBytes;
+  MemoryBuffers := ASource.MemoryBuffers;
   TableStats := Copy(ASource.TableStats, 0, Length(ASource.TableStats));
 end;
 
@@ -279,6 +284,51 @@ begin
   Result := 0;
   for I := 0 to High(TableStats) do
     Inc(Result, TableStats[I].IndexedReads);
+end;
+
+function TQueryPerformanceStats.FormatIBExpertReport: string;
+var
+  Lines: TStringList;
+  I: Integer;
+begin
+  Result := '';
+  if not HasData then
+    Exit;
+
+  Lines := TStringList.Create;
+  try
+    for I := 0 to High(TableStats) do
+    begin
+      if TableStats[I].Updates > 0 then
+      begin
+        Lines.Add(Format('%d record(s) was(were) updated in %s', [TableStats[I].Updates, TableStats[I].TableName]));
+        Lines.Add('');
+      end;
+      if TableStats[I].Inserts > 0 then
+      begin
+        Lines.Add(Format('%d record(s) was(were) inserted into %s', [TableStats[I].Inserts, TableStats[I].TableName]));
+        Lines.Add('');
+      end;
+      if TableStats[I].Deletes > 0 then
+      begin
+        Lines.Add(Format('%d record(s) was(were) deleted from %s', [TableStats[I].Deletes, TableStats[I].TableName]));
+        Lines.Add('');
+      end;
+    end;
+
+    Lines.Add('------ Performance info ------');
+    Lines.Add(Format('Prepare time = %dms', [PrepareTimeMs]));
+    Lines.Add(Format('Execute time = %dms', [ExecuteTimeMs]));
+    Lines.Add(Format('Current memory = %s', [FormatFloat('#,##0', CurrentMemoryBytes)]));
+    Lines.Add(Format('Max memory = %s', [FormatFloat('#,##0', MaxMemoryBytes)]));
+    Lines.Add(Format('Memory buffers = %s', [FormatFloat('#,##0', MemoryBuffers)]));
+    Lines.Add(Format('Reads from disk to cache = %s', [FormatFloat('#,##0', DiskReads)]));
+    Lines.Add(Format('Writes from cache to disk = %s', [FormatFloat('#,##0', DiskWrites)]));
+    Lines.Add(Format('Fetches from cache = %s', [FormatFloat('#,##0', MemoryFetches)]));
+    Result := TrimRight(Lines.Text);
+  finally
+    Lines.Free;
+  end;
 end;
 
 { Helpers de memória e texto }

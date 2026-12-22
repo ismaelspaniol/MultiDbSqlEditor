@@ -20,7 +20,11 @@ const
   IMG_CAT_GENS      = 8;
   IMG_CAT_EXCS      = 9;
 
+  STATE_UNCHECKED   = 0;
+  STATE_CHECKED     = 1;
+
 function CreateExplorerTreeImageList(AOwner: TComponent): TImageList;
+function CreateExplorerStateImageList(AOwner: TComponent): TImageList;
 function ExplorerCategoryImageIndex(const ACat: TSchemaObjectKind): Integer;
 
 implementation
@@ -275,6 +279,53 @@ begin
     Result.AddMasked(Bmp, clFuchsia);
 
     DrawExceptionIcon(Bmp);
+    Result.AddMasked(Bmp, clFuchsia);
+  finally
+    Bmp.Free;
+  end;
+end;
+
+procedure DrawCheckboxIcon(const Bmp: TBitmap; const AChecked: Boolean);
+begin
+  BeginIcon(Bmp);
+  with Bmp.Canvas do
+  begin
+    if AChecked then
+    begin
+      Pen.Color := RGBToColor(21, 128, 61);
+      Brush.Color := RGBToColor(22, 163, 74);
+      RoundRect(2, 2, 14, 14, 3, 3);
+      Pen.Color := clWhite;
+      MoveTo(4, 8);
+      LineTo(7, 11);
+      LineTo(12, 5);
+      MoveTo(4, 7);
+      LineTo(7, 10);
+      LineTo(12, 4);
+    end
+    else
+    begin
+      Pen.Color := RGBToColor(148, 163, 184);
+      Brush.Color := clWhite;
+      RoundRect(2, 2, 14, 14, 3, 3);
+    end;
+  end;
+end;
+
+function CreateExplorerStateImageList(AOwner: TComponent): TImageList;
+var
+  Bmp: TBitmap;
+begin
+  Result := TImageList.Create(AOwner);
+  Result.Width := 16;
+  Result.Height := 16;
+
+  Bmp := TBitmap.Create;
+  try
+    DrawCheckboxIcon(Bmp, False);
+    Result.AddMasked(Bmp, clFuchsia);
+
+    DrawCheckboxIcon(Bmp, True);
     Result.AddMasked(Bmp, clFuchsia);
   finally
     Bmp.Free;

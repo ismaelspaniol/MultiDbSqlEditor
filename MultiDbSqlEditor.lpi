@@ -309,6 +309,10 @@
         <IsPartOfProject Value="True"/>
       </Unit>
       <Unit>
+        <Filename Value="src\Presentation\Presentation.NewTableForm.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
         <Filename Value="src\Presentation\Presentation.DdlPreviewDialog.pas"/>
         <IsPartOfProject Value="True"/>
       </Unit>

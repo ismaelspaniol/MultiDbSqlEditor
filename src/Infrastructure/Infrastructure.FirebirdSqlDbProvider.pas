@@ -44,6 +44,7 @@ type
     Marks: Int64;
     CurrentMemory: Int64;
     MaxMemory: Int64;
+    MemoryBuffers: Int64;
     SeqReads: TFirebirdTableCountArray;
     IdxReads: TFirebirdTableCountArray;
     Inserts: TFirebirdTableCountArray;
@@ -1017,7 +1018,7 @@ var
 
   function QueryScalarCounters: Boolean;
   var
-    ReqBuf: array[0..6] of AnsiChar;
+    ReqBuf: array[0..7] of AnsiChar;
     Idx, Len: Integer;
     Item: Byte;
     Val: Int64;
@@ -1029,7 +1030,8 @@ var
     ReqBuf[3] := AnsiChar(isc_info_marks);
     ReqBuf[4] := AnsiChar(isc_info_current_memory);
     ReqBuf[5] := AnsiChar(isc_info_max_memory);
-    ReqBuf[6] := AnsiChar(isc_info_end);
+    ReqBuf[6] := AnsiChar(isc_info_num_buffers);
+    ReqBuf[7] := AnsiChar(isc_info_end);
     FillChar(ResBuf[0], SizeOf(ResBuf), 0);
     if isc_database_info(@Status[0], @DbHandle, Length(ReqBuf), @ReqBuf[0], SizeOf(ResBuf), PAnsiChar(@ResBuf[0])) <> 0 then
       Exit;
@@ -1054,6 +1056,7 @@ var
         isc_info_marks: ACounters.Marks := Val;
         isc_info_current_memory: ACounters.CurrentMemory := Val;
         isc_info_max_memory: ACounters.MaxMemory := Val;
+        isc_info_num_buffers: ACounters.MemoryBuffers := Val;
       end;
       Inc(Idx, Len);
     end;
@@ -1266,6 +1269,7 @@ begin
     ATarget.Performance.MemoryMarks := Max(0, AAfter.Marks - ABefore.Marks);
     ATarget.Performance.CurrentMemoryBytes := AAfter.CurrentMemory;
     ATarget.Performance.MaxMemoryBytes := AAfter.MaxMemory;
+    ATarget.Performance.MemoryBuffers := AAfter.MemoryBuffers;
 
     SetLength(Merged, 0);
     ApplyDelta(ABefore.SeqReads, AAfter.SeqReads, 0);
@@ -1297,7 +1301,11 @@ begin
       end;
 
     for I := 0 to High(Merged) do
+    begin
+      if Pos('RDB$', UpperCase(Trim(Merged[I].TableName))) = 1 then
+        Continue;
       ATarget.Performance.AddTableStat(Merged[I]);
+    end;
   end;
 end;
 

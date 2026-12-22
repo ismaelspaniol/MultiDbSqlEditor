@@ -16,7 +16,8 @@ uses
   Application.AsyncQueryRunner,
   Application.ScriptExecutorUseCase,
   Presentation.SqlCompletionController,
-  Presentation.SqlObjectLinkController;
+  Presentation.SqlObjectLinkController,
+  Presentation.UiTheme;
 
 const
   MAX_EDITOR_DIRECT_LOAD_BYTES = 2 * 1024 * 1024; // 2 MB
@@ -318,6 +319,7 @@ begin
   cbConnection.OnDropDown := @cbConnectionDropDown;
   cbConnection.OnKeyDown := @cbConnectionKeyDown;
   cbConnection.OnExit := @cbConnectionExit;
+  ApplyModernTheme(Self);
   EnsureConnSuggestBox;
   EnsureMultiConnControls;
 
@@ -769,12 +771,21 @@ const
   RunningSuffix = ' (Executando...)';
 var
   Cap: string;
+  HostWin: IEditorHostWindow;
 begin
   if Trim(FBaseTabCaption) <> '' then
     Result := FBaseTabCaption
   else if Parent is TTabSheet then
   begin
     Cap := StripEditorTabCloseSuffix(TTabSheet(Parent).Caption);
+    if Copy(Cap, Length(Cap) - Length(RunningSuffix) + 1, Length(RunningSuffix)) = RunningSuffix then
+      Result := Copy(Cap, 1, Length(Cap) - Length(RunningSuffix))
+    else
+      Result := Cap;
+  end
+  else if Supports(Parent, IEditorHostWindow, HostWin) then
+  begin
+    Cap := HostWin.GetHostTitle;
     if Copy(Cap, Length(Cap) - Length(RunningSuffix) + 1, Length(RunningSuffix)) = RunningSuffix then
       Result := Copy(Cap, 1, Length(Cap) - Length(RunningSuffix))
     else
@@ -801,6 +812,8 @@ begin
 end;
 
 procedure TScriptExecutorFrame.SetRunningState(const ARunning: Boolean; const ATotalStatements: Integer);
+var
+  HostWin: IEditorHostWindow;
 begin
   FIsBusy := ARunning;
   cbConnection.Enabled := not ARunning;
@@ -843,6 +856,13 @@ begin
         SetTabSheetTitle(TTabSheet(Parent), FBaseTabCaption + ' (Executando...)')
       else
         SetTabSheetTitle(TTabSheet(Parent), 'Executando...');
+    end
+    else if Supports(Parent, IEditorHostWindow, HostWin) then
+    begin
+      if FBaseTabCaption <> '' then
+        HostWin.SetHostTitle(FBaseTabCaption + ' (Executando...)')
+      else
+        HostWin.SetHostTitle('Executando...');
     end;
     lblTxStatus.Font.Color := clNavy;
     lblTxStatus.Caption := 'Executando... 0.0s';
@@ -856,7 +876,9 @@ begin
     FWorker := nil;
     FCancelRequested := False;
     if (Parent is TTabSheet) and (FBaseTabCaption <> '') then
-      SetTabSheetTitle(TTabSheet(Parent), FBaseTabCaption);
+      SetTabSheetTitle(TTabSheet(Parent), FBaseTabCaption)
+    else if Supports(Parent, IEditorHostWindow, HostWin) and (FBaseTabCaption <> '') then
+      HostWin.SetHostTitle(FBaseTabCaption);
     FBaseTabCaption := '';
     UpdateTransactionUI;
   end;
