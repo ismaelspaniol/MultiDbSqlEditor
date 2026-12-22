@@ -12,7 +12,7 @@ uses
 
 const
   APP_NAME = 'Multi-DB SQL Editor';
-  APP_VERSION = '1.8.0';
+  APP_VERSION = '1.9.0';
   GITHUB_REPO_OWNER = 'ismaelspaniol';
   GITHUB_REPO_NAME = 'MultiDbSqlEditor';
   GITHUB_RELEASES_API_URL = 'https://api.github.com/repos/ismaelspaniol/MultiDbSqlEditor/releases/latest';
