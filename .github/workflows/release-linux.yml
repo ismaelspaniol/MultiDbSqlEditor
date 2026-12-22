@@ -1,0 +1,74 @@
+name: Build & Release Linux x86_64
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag da release (ex: v1.9.0)'
+        required: false
+        default: 'v1.9.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Install Lazarus, FPC and GTK2 dev libs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lazarus fpc libgtk2.0-dev curl tar
+
+      - name: Setup mORMot2
+        shell: bash
+        run: |
+          git clone --depth 1 https://github.com/synopse/mORMot2.git /tmp/mORMot2
+          mkdir -p /tmp/mORMot2/static
+          curl -fsSL https://synopse.info/files/mormot2static.tgz -o /tmp/mormot2static.tgz
+          tar -xzf /tmp/mormot2static.tgz -C /tmp/mORMot2/static
+          if [ -d /tmp/mORMot2/static/static ]; then
+            cp -rn /tmp/mORMot2/static/static/* /tmp/mORMot2/static/
+            rm -rf /tmp/mORMot2/static/static
+          fi
+          lazbuild --add-package-link /tmp/mORMot2/packages/lazarus/mormot2.lpk
+
+      - name: Build and package Linux x86_64
+        shell: bash
+        run: |
+          chmod +x scripts/build-release.sh
+          ./scripts/build-release.sh "${{ steps.ver.outputs.version }}"
+
+      - name: Upload Linux asset to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          TAG="${{ steps.ver.outputs.tag }}"
+          ASSET="release/MultiDbSqlEditor-v${{ steps.ver.outputs.version }}-linux-x86_64.tar.gz"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ASSET" --clobber
+          else
+            gh release create "$TAG" "$ASSET" --title "MultiDbSqlEditor $TAG" --generate-notes
+          fi
